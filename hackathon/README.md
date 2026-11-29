@@ -33,6 +33,29 @@ the measured table layout with a crate, three seeded blocks, the external
 [`crate_scene/layout.toml`](crate_scene/layout.toml). Add `--seed N` to repeat a
 block reset. See the [crate scene guide](crate_scene/README.md).
 
+## Score a candidate on the crate scene
+
+`evaluate.py` runs a candidate once per reset, each in a fresh isolated run, and
+scores the scene from simulator ground truth, which the candidate never sees. A
+trial is **clean** when all three blocks end in the crate, none leaves the table,
+and the arms never touch.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
+  --resets tuning --label my-hypothesis --timeout 300 -- python my_candidate.py
+```
+
+- Resets are fixed seeds in [`crate_scene/resets.toml`](crate_scene/resets.toml):
+  10 `tuning` resets for iterating and 20 `heldout` resets for comparing a
+  winner with the reference.
+- Each evaluation appends one record to `runs/evaluations.jsonl`: label, commit,
+  dirty flag, layout hash, seeds, per-trial results and totals. Each trial's run
+  directory also has `result.json` and `scene_outcome.json`.
+- `run_sim.py --candidate-timeout SECONDS` stops a candidate that runs too long.
+  The trial is still scored and marked `timed_out`.
+- Reference: doing nothing scores 0/10 tuning and 0/20 held-out clean, with no
+  arm contact and no errors.
+
 ## Run a candidate
 
 From any initialized experiment checkout, pass a command after `--`. This

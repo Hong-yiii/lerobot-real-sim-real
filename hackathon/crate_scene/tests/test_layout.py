@@ -30,6 +30,16 @@ def layout_with_distances(
     return LayoutFile.model_validate(raw)
 
 
+def side_of(
+    origin: tuple[float, float],
+    through: tuple[float, float],
+    point: tuple[float, float],
+) -> float:
+    to_line = np.subtract(through, origin)
+    to_point = np.subtract(point, origin)
+    return float(to_line[0] * to_point[1] - to_line[1] * to_point[0])
+
+
 @settings(max_examples=200, deadline=None)
 @given(st.tuples(point, point, point, point))
 def test_solver_recovers_any_consistent_table(
@@ -38,32 +48,33 @@ def test_solver_recovers_any_consistent_table(
     truth = dict(zip(POINTS, coordinates, strict=True))
     for a, b in itertools.combinations(POINTS, 2):
         assume(math.dist(truth[a], truth[b]) > 0.1)
-    arm_midpoint = [
-        (truth["left_arm"][i] + truth["right_arm"][i]) / 2 for i in range(2)
-    ]
-    assume(math.dist(arm_midpoint, truth["crate"]) > 0.05)
-    arms = np.subtract(truth["right_arm"], truth["left_arm"])
-    to_crate = np.subtract(truth["crate"], truth["left_arm"])
-    crate_offset = abs(arms[0] * to_crate[1] - arms[1] * to_crate[0]) / np.linalg.norm(
-        arms
-    )
-    assume(crate_offset > 0.05)
+    camera_to_right = math.dist(truth["camera"], truth["right_arm"])
+    left_offset = side_of(truth["camera"], truth["right_arm"], truth["left_arm"])
+    assume(abs(left_offset) / camera_to_right > 0.05)
     distances: dict[tuple[PointName, PointName], float] = {
         (a, b): 100 * math.dist(truth[a], truth[b])
         for a, b in itertools.combinations(POINTS, 2)
     }
+    layout_file = layout_with_distances(distances)
 
-    layout = solve_layout(layout_with_distances(distances))
+    layout = solve_layout(layout_file)
 
+    points = layout.points
     for (a, b), cm in distances.items():
-        solved = math.dist(layout.points[a], layout.points[b])
-        assert solved == pytest.approx(cm / 100, abs=1e-6)
-    left, right = layout.points["left_arm"], layout.points["right_arm"]
-    assert (left[0] + right[0]) / 2 == pytest.approx(0, abs=1e-9)
-    assert (left[1] + right[1]) / 2 == pytest.approx(0, abs=1e-9)
-    assert layout.points["crate"][1] == pytest.approx(0, abs=1e-9)
-    assert layout.points["crate"][0] > 0
-    assert left[1] > right[1]
+        assert math.dist(points[a], points[b]) == pytest.approx(cm / 100, abs=1e-6)
+    # CONSTRAINT: The sketch's frame: camera-to-right-arm line at the configured angle,
+    # left arm clockwise of it, everything inside the table by the edge margin.
+    to_right = np.subtract(points["right_arm"], points["camera"])
+    assert math.degrees(math.atan2(to_right[1], to_right[0])) == pytest.approx(
+        layout_file.table.camera_to_right_arm_degrees
+    )
+    assert side_of(points["camera"], points["right_arm"], points["left_arm"]) < 0
+    margin = layout_file.table.edge_margin_cm / 100
+    table = layout.table
+    for x, y in points.values():
+        assert table.x_min + margin - 1e-9 <= x <= table.x_max - margin + 1e-9
+        assert table.y_min + margin - 1e-9 <= y <= table.y_max - margin + 1e-9
+    assert (table.x_min, table.y_min) == (0.0, 0.0)
 
 
 def test_measured_table_is_consistent_within_a_few_centimetres() -> None:
@@ -72,14 +83,21 @@ def test_measured_table_is_consistent_within_a_few_centimetres() -> None:
     assert max(abs(r) for r in layout.residuals_cm.values()) < 5
 
 
-def test_arm_yaw_comes_from_layout_file() -> None:
+def test_arms_face_into_the_table_from_their_edges_by_default() -> None:
+    layout = solve_layout(load_layout_file(LAYOUT_PATH))
+
+    # CONSTRAINT: Right arm on the far edge faces -y; left arm on the right-hand edge faces -x.
+    assert layout.arms["right"].yaw_radians == pytest.approx(-math.pi / 2)
+    assert abs(layout.arms["left"].yaw_radians) == pytest.approx(math.pi)
+
+
+def test_arm_yaw_from_layout_file_overrides_the_default() -> None:
     raw = load_layout_file(LAYOUT_PATH).model_dump()
-    raw["arms"]["left"]["yaw_degrees"] = 30
+    raw["arms"]["left"]["yaw_degrees"] = 150
 
     layout = solve_layout(LayoutFile.model_validate(raw))
 
-    assert layout.arms["left"].yaw_radians == pytest.approx(math.radians(30))
-    assert layout.arms["right"].yaw_radians == pytest.approx(0)
+    assert layout.arms["left"].yaw_radians == pytest.approx(math.radians(150))
 
 
 def test_missing_distance_names_the_pair() -> None:
@@ -92,16 +110,16 @@ def test_missing_distance_names_the_pair() -> None:
         LayoutFile.model_validate(raw)
 
 
-def test_crate_in_line_with_both_arms_is_rejected() -> None:
-    # WHY: Arms 56 cm apart with the crate exactly between them: left and right are undefined.
+def test_left_arm_in_line_with_camera_and_right_arm_is_rejected() -> None:
+    # WHY: Left arm exactly between the camera and the right arm: the table's sides are undefined.
     in_line: dict[tuple[PointName, PointName], float] = {
-        ("left_arm", "right_arm"): 56,
-        ("left_arm", "crate"): 28,
-        ("right_arm", "crate"): 28,
-        ("crate", "camera"): 31,
-        ("left_arm", "camera"): math.hypot(28, 31),
-        ("right_arm", "camera"): math.hypot(28, 31),
+        ("camera", "right_arm"): 80,
+        ("camera", "left_arm"): 40,
+        ("left_arm", "right_arm"): 40,
+        ("crate", "camera"): math.hypot(40, 20),
+        ("crate", "left_arm"): 20,
+        ("crate", "right_arm"): math.hypot(40, 20),
     }
 
-    with pytest.raises(ValueError, match="line through both arm bases"):
+    with pytest.raises(ValueError, match="line from the camera to the right arm"):
         solve_layout(layout_with_distances(in_line))
