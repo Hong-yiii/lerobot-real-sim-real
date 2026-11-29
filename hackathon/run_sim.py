@@ -412,13 +412,24 @@ def main() -> int:
     skills = parser.add_mutually_exclusive_group()
     skills.add_argument(
         "--allow-readiness-motion",
-        action="store_true",
+        dest="agent_skill",
+        action="store_const",
+        const="--allow-readiness-motion",
         help="Allow the agent to request the fixed simulated readiness move",
     )
     skills.add_argument(
         "--allow-pick-place",
-        action="store_true",
+        dest="agent_skill",
+        action="store_const",
+        const="--allow-pick-place",
         help="Allow the agent to request the calibrated seed-7 crate transfer",
+    )
+    skills.add_argument(
+        "--allow-airpass",
+        dest="agent_skill",
+        action="store_const",
+        const="--allow-airpass",
+        help="Allow the agent to request the bar airpass in the crate scene",
     )
     parser.add_argument(
         "--expose-crate-poses",
@@ -440,8 +451,13 @@ def main() -> int:
     args = parser.parse_args()
     if not STATION_BINARY.is_file():
         parser.error("Run hackathon/setup.sh and launch with the MuJoCo uv project")
-    if args.allow_pick_place and (args.scene, args.seed) != ("crate", 7):
+    if args.agent_skill == "--allow-pick-place" and (args.scene, args.seed) != (
+        "crate",
+        7,
+    ):
         parser.error("--allow-pick-place requires --scene crate --seed 7")
+    if args.agent_skill == "--allow-airpass" and args.scene != "crate":
+        parser.error("--allow-airpass requires --scene crate")
     if args.expose_crate_poses and args.scene != "crate":
         parser.error("--expose-crate-poses requires --scene crate")
     if (args.camera_right_inward_cm or args.bar_on_edge) and args.scene != "crate":
@@ -457,13 +473,11 @@ def main() -> int:
         if importlib.util.find_spec("mcp") is None or shutil.which("codex") is None:
             parser.error("Install Codex and run with uv --extra agent to use --intent")
         candidate = [sys.executable, str(ROOT / "hackathon/run_agent.py")]
-        if args.allow_readiness_motion:
-            candidate.append("--allow-readiness-motion")
-        if args.allow_pick_place:
-            candidate.append("--allow-pick-place")
+        if args.agent_skill:
+            candidate.append(args.agent_skill)
         candidate.extend(["--", args.intent])
-    elif args.allow_readiness_motion or args.allow_pick_place:
-        parser.error("--allow-readiness-motion and --allow-pick-place require --intent")
+    elif args.agent_skill:
+        parser.error("Agent skill options require --intent")
     elif not candidate:
         candidate = [sys.executable, str(ROOT / "hackathon/smoke.py")]
 
@@ -482,7 +496,8 @@ def main() -> int:
                 args.seed,
                 args.candidate_timeout,
                 args.result_path,
-                expose_crate_poses=args.expose_crate_poses or args.allow_pick_place,
+                expose_crate_poses=args.expose_crate_poses
+                or args.agent_skill in ("--allow-pick-place", "--allow-airpass"),
                 camera_right_inward_cm=args.camera_right_inward_cm,
                 bar_on_edge=args.bar_on_edge,
                 record_rollout=args.record_rollout,
