@@ -2,7 +2,15 @@
 
 We're building a repeatable two-arm handoff with Rua and LeRobot. Start with
 the [project goals](GOALS.md) and [Rua experiment quickstart](hackathon/README.md).
-The upstream Rua documentation follows.
+## Verified sim airpass
+
+In the staged seed-7 run, the right arm lifts the bar from the table, hands it
+to the left arm in midair, and the left arm places it in the crate. Rua
+verified the receiver's grip before release, and the bar settled in the crate
+with zero arm-to-arm contact steps.
+
+The staged approach passed on seeds 4 and 7. The direct approach passed on
+seed 7 and failed on seed 4. Both approaches were evaluated in MuJoCo.
 
 <p align="center">
   <a href="https://hebbianrobotics.com/">
