@@ -13,11 +13,16 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import TextContent, ToolAnnotations
 from pick_place import TRANSFERS, Block, execute_pick_place
 from rua_sandbox import CRATE_PROFILE, SCENE_CAMERAS, connect_sandbox, sandbox_profile
+from run_opposed_handoff import EndGrasp, run_airpass
 from smoke import check_motion
 
 MODEL = "gpt-6.2-sol"
 SERVICE_TIER = "fast"
 READY_SKILL = "bimanual_readiness"
+AIRPASS_REQUEST = {
+    "tool": "request_airpass",
+    "result": {"block": "bar", "destination": "crate", "status": "queued_for_host"},
+}
 
 
 def transfer_requests(proposals: list[dict]) -> dict[Block, bool]:
@@ -147,11 +152,34 @@ def serve(station_url: str, audit: Path) -> None:
             {"block": block, "destination": destination, "status": "queued_for_host"},
         )
 
+    @server.tool(
+        description="Queue an airborne handoff of the bar from the right arm to the left arm, then placement in the crate. The host executes and verifies the sequence after the agent turn.",
+        annotations=ToolAnnotations(readOnlyHint=True),
+    )
+    def request_airpass(
+        block: Literal["bar"], destination: Literal["crate"]
+    ) -> dict[str, str]:
+        if profile != CRATE_PROFILE or not observed or queued:
+            raise RuntimeError(
+                "Observe the crate scene first and queue only the airpass"
+            )
+        result = {
+            "block": block,
+            "destination": destination,
+            "status": "queued_for_host",
+        }
+        record("request_airpass", result)
+        queued.append({"tool": "request_airpass", "result": result})
+        return result
+
     server.run(transport="stdio")
 
 
 def run_agent(
-    intent: str, allow_readiness_motion: bool, allow_pick_place: bool
+    intent: str,
+    allow_readiness_motion: bool,
+    allow_pick_place: bool,
+    allow_airpass: bool = False,
 ) -> None:
     station_url = os.environ["HEBBIAN_STATION_URL"]
     run_dir = Path(os.environ["RUA_RUN_DIR"])
@@ -171,6 +199,14 @@ def run_agent(
             "For each requested block, queue request_pick and then request_place for "
             "that block before starting the next pair. An all-block request needs three "
             "pairs. The host assigns the arms, coordinates the motion and verifies the result."
+        )
+    if allow_airpass:
+        enabled_tools.append("request_airpass")
+        scope = (
+            "The host can pass the long bar in the air from the right arm to the left "
+            "arm, then place it in the crate. If the intent asks for this handoff, "
+            'queue request_airpass with block="bar" and destination="crate" once. '
+            "White is the right arm and red is the left arm."
         )
     prompt = (
         "Use the Rua MCP tools for the simulated scene. Observe the scene first. "
@@ -262,6 +298,10 @@ def run_agent(
             }
         elif allow_pick_place and proposals:
             execution = asyncio.run(execute_pick_place(transfer_requests(proposals)))
+        elif allow_airpass and proposals == [AIRPASS_REQUEST]:
+            execution = asyncio.run(run_airpass(EndGrasp(pad_offset=0.012)))
+            if execution["status"] != "verified":
+                error = RuntimeError(execution["reason"])
         elif proposals:
             raise RuntimeError("Unexpected skill request")
     except (RuntimeError, TimeoutError) as failure:
@@ -296,6 +336,12 @@ if __name__ == "__main__":
         skills = parser.add_mutually_exclusive_group()
         skills.add_argument("--allow-readiness-motion", action="store_true")
         skills.add_argument("--allow-pick-place", action="store_true")
+        skills.add_argument("--allow-airpass", action="store_true")
         parser.add_argument("intent")
         args = parser.parse_args()
-        run_agent(args.intent, args.allow_readiness_motion, args.allow_pick_place)
+        run_agent(
+            args.intent,
+            args.allow_readiness_motion,
+            args.allow_pick_place,
+            args.allow_airpass,
+        )

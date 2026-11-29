@@ -22,7 +22,6 @@ from ground_airpass import (
     plan_presentation,
 )
 from opposed_handoff import (
-    GRIP_FROM_CENTER,
     Meeting,
     arm_choices,
     pose_score,
@@ -50,6 +49,9 @@ from hebbian_rua.client.contract.station_api import (
 )
 from hebbian_rua.client.station_client import Lease, StationClient
 from hebbian_rua.client.station_types import CommandResult
+
+DEFAULT_PITCH_DEG = 10.0
+DEFAULT_RECEIVER_GRIP_DISTANCE = 0.030
 
 
 @dataclass(frozen=True)
@@ -146,7 +148,7 @@ class SequentialHandoff:
 @dataclass(frozen=True)
 class EndGrasp:
     pad_offset: float
-    grip_distance: float = GRIP_FROM_CENTER
+    grip_distance: float = DEFAULT_RECEIVER_GRIP_DISTANCE
 
 
 @dataclass(frozen=True)
@@ -527,13 +529,13 @@ async def preview_pickup(state: Path, pick_distance: float) -> dict[str, object]
     }
 
 
-async def main(
+async def run_airpass(
     receiver_grasp: EndGrasp,
-    pitch: float,
-    allow_crosswise: bool,
-    pick_distance: float,
+    pitch: float = math.radians(DEFAULT_PITCH_DEG),
+    allow_crosswise: bool = True,
+    pick_distance: float = 0.0,
     preview_only: bool = False,
-) -> int:
+) -> dict:
     logs = Path(os.environ["RUA_RUN_DIR"])
     state = Path(os.environ["RUA_SCENE_STATE"])
     events = logs / "handoff-events.jsonl"
@@ -586,18 +588,19 @@ async def main(
     except (RuntimeError, TimeoutError, ValueError) as error:
         result["reason"] = str(error) or "Timed out"
     (logs / "bar-handoff-result.json").write_text(json.dumps(result) + "\n")
-    print(json.dumps(result), flush=True)
-    return int(result["status"] != "verified")
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Pick up the tabletop bar, yaw and roll it, then pass it in the air"
     )
-    parser.add_argument("--pitch-deg", type=float, default=10.0)
+    parser.add_argument("--pitch-deg", type=float, default=DEFAULT_PITCH_DEG)
     parser.add_argument("--pickup-distance", type=float, default=0.0)
     parser.add_argument("--receiver-pad-offset", type=float, default=0.018)
-    parser.add_argument("--receiver-grip-distance", type=float, default=0.030)
+    parser.add_argument(
+        "--receiver-grip-distance", type=float, default=DEFAULT_RECEIVER_GRIP_DISTANCE
+    )
     parser.add_argument("--end-on", action="store_true")
     parser.add_argument(
         "--preview-pickup",
@@ -611,16 +614,16 @@ if __name__ == "__main__":
         parser.error("--pitch-deg must be between 3 and 25 degrees")
     if not 0.025 <= args.receiver_grip_distance <= 0.05:
         parser.error("--receiver-grip-distance must be between 0.025 and 0.050 m")
-    raise SystemExit(
-        asyncio.run(
-            main(
-                EndGrasp(
-                    args.receiver_pad_offset, grip_distance=args.receiver_grip_distance
-                ),
-                math.radians(args.pitch_deg),
-                not args.end_on,
-                args.pickup_distance,
-                preview_only=args.preview_pickup,
-            )
+    result = asyncio.run(
+        run_airpass(
+            EndGrasp(
+                args.receiver_pad_offset, grip_distance=args.receiver_grip_distance
+            ),
+            math.radians(args.pitch_deg),
+            not args.end_on,
+            args.pickup_distance,
+            preview_only=args.preview_pickup,
         )
     )
+    print(json.dumps(result), flush=True)
+    raise SystemExit(int(result["status"] != "verified"))
