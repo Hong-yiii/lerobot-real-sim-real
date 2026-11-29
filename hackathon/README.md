@@ -81,6 +81,10 @@ reports command completion skew, and joint feedback is sampled at 50 Hz.
 These timings cover motion in the fixture. Handoff and hardware timing remain
 to be measured in the delivered environment.
 
+See the [approach experiment](experiments/approach/README.md) and
+[cancellation recovery experiment](experiments/recovery/README.md) for
+paired MuJoCo replays.
+
 ## Connect the LeRobot environment
 
 Once the environment arrives, map its two arm names, joint order and base
