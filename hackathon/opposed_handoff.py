@@ -101,7 +101,7 @@ async def arm_choices(
             center + end * grip_distance * axis + side * pad_offset * meeting.top_normal
         ).tolist()
         nominal.append(Target(point, None))
-    free = await preview_many(arm, nominal)
+    free = await preview_many(arm.observer, nominal)
     requests = []
     markers = []
     for (i, meeting), (side_index, side) in product(
@@ -132,7 +132,9 @@ async def arm_choices(
             )
             markers.append(i)
     matches: list[list[ProjectedPose]] = [[] for _ in meetings]
-    for i, pose in zip(markers, await preview_many(arm, requests), strict=True):
+    for i, pose in zip(
+        markers, await preview_many(arm.observer, requests), strict=True
+    ):
         if pose is not None:
             frame = rotation(pose.quaternion)
             normal = meetings[i].top_normal

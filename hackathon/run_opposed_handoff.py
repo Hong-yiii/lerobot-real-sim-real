@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 from adaptive_airpass import Target, preview_bar_drop, preview_many, rotation
 from bar_handoff import BAR, arm_state, bar_pose
+from crate_scene.layout import load_layout_file
+from crate_scene.profile import DEFAULT_LAYOUT
 from ground_airpass import (
     clearance,
     meeting_for,
@@ -25,7 +27,13 @@ from opposed_handoff import (
     arm_choices,
     pose_score,
 )
-from pick_place import TRANSFERS, CrateTransfer, require_completion, settled_positions
+from pick_place import (
+    TRANSFERS,
+    CrateTransfer,
+    block_corners,
+    require_completion,
+    settled_positions,
+)
 from rua_sandbox import connect_sandbox
 
 from hebbian_rua.client.contract.station_api import (
@@ -172,7 +180,7 @@ async def end_routes(
         (pinch, moved_pose(pinch, -distance * rotation(pinch.quaternion)[:, 2]))
         for pinch, distance in product(options, (0.062, 0.080, 0.047, 0.034, 0.022))
     ]
-    entries = await preview_many(arm, [target for _, target in candidates])
+    entries = await preview_many(arm.observer, [target for _, target in candidates])
     return [
         EndRoute(entry, pinch)
         for entry, (pinch, _) in zip(entries, candidates, strict=True)
@@ -206,7 +214,7 @@ async def take_end(
         # reachable point farther from the donor and keep it open on return.
         points = ([0.600, 0.270, 0.153], [0.648, 0.180, 0.120], [0.638, 0.240, 0.120])
         alternatives = await preview_many(
-            arm, [Target(list(point), None) for point in points]
+            arm.observer, [Target(list(point), None) for point in points]
         )
         parked = next((pose for pose in alternatives if pose is not None), None)
         if parked is None:
@@ -321,7 +329,7 @@ async def carry_received(
         )
         for lift, distance in product((0.0, -0.010, 0.010), (0.045, 0.032, 0.021))
     ]
-    candidates = await preview_many(donor, paths)
+    candidates = await preview_many(donor.observer, paths)
     withdraw = next((pose for pose in candidates if pose is not None), None)
     if withdraw is None:
         raise RuntimeError(
@@ -386,7 +394,11 @@ async def try_transfer(
         spawn_yaw_deg=math.degrees(math.atan2(axes[1, 0], axes[0, 0])),
     )
     pick = await plan_pick(
-        donor, sample, np.array(base.position_meters[:2]), pick_distance
+        donor.observer,
+        donor.corners,
+        sample,
+        np.array(base.position_meters[:2]),
+        pick_distance,
     )
     await sequence.move(donor, "table_pick_hover", pick.hover, 0.34)
     await sequence.grip(donor, "table_pick_open", 1.0)
@@ -492,8 +504,35 @@ async def try_transfer(
     report["status"] = "verified"
 
 
+async def preview_pickup(state: Path, pick_distance: float) -> dict[str, object]:
+    sample = json.loads(state.read_text())
+    fixture = load_layout_file(DEFAULT_LAYOUT)
+    dimensions = next(item.size_cm for item in fixture.blocks.items if item.name == BAR)
+    async with connect_sandbox() as station:
+        base = (await arm_state(station, "right")).base_pose
+        if base is None:
+            raise RuntimeError("The right arm base pose is unavailable")
+        pick = await plan_pick(
+            station.arm("right"),
+            block_corners(dimensions),
+            sample,
+            np.array(base.position_meters[:2]),
+            pick_distance,
+        )
+    return {
+        "status": "verified",
+        "phase": "pickup_preview",
+        "hover_m": pick.hover.position,
+        "pinch_m": pick.pinch.position,
+    }
+
+
 async def main(
-    receiver_grasp: EndGrasp, pitch: float, allow_crosswise: bool, pick_distance: float
+    receiver_grasp: EndGrasp,
+    pitch: float,
+    allow_crosswise: bool,
+    pick_distance: float,
+    preview_only: bool = False,
 ) -> int:
     logs = Path(os.environ["RUA_RUN_DIR"])
     state = Path(os.environ["RUA_SCENE_STATE"])
@@ -508,34 +547,42 @@ async def main(
         "receiver_grip_distance_m": receiver_grasp.grip_distance,
     }
     try:
-        async with (
-            asyncio.timeout(175),
-            connect_sandbox() as station,
-            station.holding_lease("sequential tabletop airpass") as lease,
-        ):
-            donor = CrateTransfer(
-                state, events, station, lease, BAR, required_seed=None
+        if preview_only:
+            async with asyncio.timeout(20):
+                result.update(await preview_pickup(state, pick_distance))
+        elif os.environ.get("RUA_TABLE") == "real":
+            raise RuntimeError(
+                "Use --preview-pickup on the real table. Motion requires live bar poses and grasp feedback."
             )
-            receiver = CrateTransfer(
-                state,
-                events,
-                station,
-                lease,
-                BAR,
-                spec=replace(TRANSFERS[BAR], arm="left"),
-                required_seed=None,
-            )
-            sequence = SequentialHandoff(station, lease)
-            await try_transfer(
-                sequence,
-                donor,
-                receiver,
-                result,
-                receiver_grasp,
-                pitch,
-                allow_crosswise,
-                pick_distance,
-            )
+        else:
+            async with (
+                asyncio.timeout(175),
+                connect_sandbox() as station,
+                station.holding_lease("sequential tabletop airpass") as lease,
+            ):
+                donor = CrateTransfer(
+                    state, events, station, lease, BAR, required_seed=None
+                )
+                receiver = CrateTransfer(
+                    state,
+                    events,
+                    station,
+                    lease,
+                    BAR,
+                    spec=replace(TRANSFERS[BAR], arm="left"),
+                    required_seed=None,
+                )
+                sequence = SequentialHandoff(station, lease)
+                await try_transfer(
+                    sequence,
+                    donor,
+                    receiver,
+                    result,
+                    receiver_grasp,
+                    pitch,
+                    allow_crosswise,
+                    pick_distance,
+                )
     except (RuntimeError, TimeoutError, ValueError) as error:
         result["reason"] = str(error) or "Timed out"
     (logs / "bar-handoff-result.json").write_text(json.dumps(result) + "\n")
@@ -552,6 +599,11 @@ if __name__ == "__main__":
     parser.add_argument("--receiver-pad-offset", type=float, default=0.018)
     parser.add_argument("--receiver-grip-distance", type=float, default=0.030)
     parser.add_argument("--end-on", action="store_true")
+    parser.add_argument(
+        "--preview-pickup",
+        action="store_true",
+        help="Preview donor pickup poses without acquiring a motion lease.",
+    )
     args = parser.parse_args()
     if not 0.0 <= args.pickup_distance <= 0.05:
         parser.error("--pickup-distance must be between 0 and 0.050 m")
@@ -568,6 +620,7 @@ if __name__ == "__main__":
                 math.radians(args.pitch_deg),
                 not args.end_on,
                 args.pickup_distance,
+                preview_only=args.preview_pickup,
             )
         )
     )

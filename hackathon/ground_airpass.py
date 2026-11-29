@@ -13,6 +13,7 @@ from hebbian_rua.client.contract.station_api import (
     GraspOrientation,
     ProjectedPose,
 )
+from hebbian_rua.client.station_client import Arm
 
 
 @dataclass(frozen=True)
@@ -66,12 +67,16 @@ class TablePick:
 
 
 async def plan_pick(
-    donor: CrateTransfer, sample: dict, base_xy: np.ndarray, preferred: float
+    observer: Arm,
+    corners: np.ndarray,
+    sample: dict,
+    base_xy: np.ndarray,
+    preferred: float,
 ) -> TablePick:
     center, axes = bar_pose(sample)
     up = 1 + int(abs(axes[2, 2]) > abs(axes[2, 1]))
     axis, side = axes[:, 0], axes[:, 3 - up]
-    half_width = float(donor.corners[:, 3 - up].max())
+    half_width = float(corners[:, 3 - up].max())
     near = 1 if (base_xy - center[:2]) @ axis[:2] > 0 else -1
     candidates = []
     for end, offset, sign, down_tilt in product(
@@ -103,7 +108,7 @@ async def plan_pick(
             )
         )
     poses = await preview_many(
-        donor, [target for pair in candidates for target in pair]
+        observer, [target for pair in candidates for target in pair]
     )
     for hover, grip in zip(poses[::2], poses[1::2], strict=True):
         if hover is not None and grip is not None:
@@ -120,7 +125,9 @@ async def plan_pick_lift(
         [*(np.array(hover.position[:2]) - shift * radial), height]
         for shift, height in product((0.0, 0.025, 0.055, 0.080), (0.145, 0.130, 0.115))
     ]
-    natural = await preview_many(donor, [Target(point, None) for point in points])
+    natural = await preview_many(
+        donor.observer, [Target(point, None) for point in points]
+    )
     targets = [
         Target(
             point,
@@ -132,7 +139,9 @@ async def plan_pick_lift(
         for point, guess in zip(points, natural, strict=True)
         if guess is not None
     ]
-    poses = [pose for pose in await preview_many(donor, targets) if pose is not None]
+    poses = [
+        pose for pose in await preview_many(donor.observer, targets) if pose is not None
+    ]
     if not poses:
         raise RuntimeError("Rua found no high lift that preserves the pickup's jaw yaw")
     original = rotation(hover.quaternion)
@@ -177,7 +186,9 @@ async def plan_presentation(
             (0.145, 0.177, 0.208, 0.235),
         )
     ]
-    natural = await preview_many(donor, [Target(point, None) for point in points])
+    natural = await preview_many(
+        donor.observer, [Target(point, None) for point in points]
+    )
     targets = []
     for point, guess in zip(points, natural, strict=True):
         if guess is None:
@@ -195,7 +206,7 @@ async def plan_presentation(
                 Target(point, end_orientation(np.array([*radial, slope]), normal, -1))
             )
     ranked = []
-    for pose in await preview_many(donor, targets):
+    for pose in await preview_many(donor.observer, targets):
         if pose is None:
             continue
         frame = rotation(pose.quaternion)
