@@ -6,6 +6,8 @@ hackathon/run_sim.py --scene crate, which also generates and loads the profile.
 
 import io
 import secrets
+import signal
+import sys
 from pathlib import Path
 
 import cyclopts
@@ -25,6 +27,7 @@ from settings import MujocoSettings
 from sim_plant import PlantArm, serve_plants
 
 from .checks import build_crate_scene
+from .evaluation import OutcomeRecorder
 from .layout import load_layout_file, solve_layout
 from .objects import SCENE_CAMERA_NAME
 from .profile import DEFAULT_LAYOUT
@@ -38,7 +41,10 @@ def main(
     *,
     layout: Path = DEFAULT_LAYOUT,
     seed: int | None = None,
+    outcome_path: Path | None = None,
 ) -> None:
+    # The harness stops the simulator with SIGTERM; unwind so the outcome is written.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     configs = load_station_arms(socket_directory)
     layout_file = load_layout_file(layout)
     solved = solve_layout(layout_file)
@@ -64,6 +70,24 @@ def main(
     # WHY: Creating the GL context lazily on the first camera request can outlast the
     # media companion's timeout on macOS; create it now, on the simulator thread.
     renderer = mujoco.Renderer(model, FRAME_HEIGHT, FRAME_WIDTH)
+    recorder = (
+        None
+        if outcome_path is None
+        else OutcomeRecorder(
+            model,
+            data,
+            solved,
+            [b.name for b in blocks],
+            list(configs),
+            outcome_path,
+            seed,
+        )
+    )
+
+    def after_step() -> None:
+        cameras.serve_pending()
+        if recorder is not None:
+            recorder.after_step()
 
     def render(camera: str) -> bytes:
         renderer.update_scene(data, camera=camera_views[camera])
@@ -99,10 +123,10 @@ def main(
             step_timeout_seconds=config.sim_plant.reply_timeout_seconds,
         )
     try:
-        serve_plants(
-            model, data, arms, socket_directory, after_step=cameras.serve_pending
-        )
+        serve_plants(model, data, arms, socket_directory, after_step=after_step)
     finally:
+        if recorder is not None:
+            recorder.write()
         cameras.close()
         renderer.close()
 

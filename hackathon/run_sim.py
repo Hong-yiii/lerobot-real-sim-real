@@ -20,6 +20,8 @@ FIXTURE = ROOT / "examples/mujoco_sim"
 STATION_BINARY = Path(sys.executable).with_name("rua")
 STATION_ADDRESS = re.compile(r"^HTTP on (http://127\.0\.0\.1:[1-9]\d*)$", re.MULTILINE)
 ARMS = ("left", "right")
+TIMEOUT_STATUS = 124
+STOP_TIMEOUT_SECONDS = 8.0
 
 
 @dataclass(frozen=True)
@@ -52,10 +54,19 @@ def crate_scene(work: Path, logs: Path, seed: int | None) -> Scene:
         profile,
         # -P keeps the checkout root off sys.path: its hebbian_rua source would
         # shadow the installed package.
-        ["-P", "-m", "crate_scene.run", str(work), *seed_arguments],
+        [
+            "-P",
+            "-m",
+            "crate_scene.run",
+            str(work),
+            "--outcome-path",
+            str(logs / SCENE_OUTCOME_FILE),
+            *seed_arguments,
+        ],
     )
 
 
+SCENE_OUTCOME_FILE = "scene_outcome.json"
 SCENE_PYTHONPATH = os.pathsep.join([str(FIXTURE), str(ROOT / "hackathon")])
 SCENES = {"table": table_scene, "crate": crate_scene}
 
@@ -85,18 +96,40 @@ def stop(process: subprocess.Popen[bytes]) -> None:
         return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=8)
     except ProcessLookupError:
-        process.wait()
+        pass
+    except PermissionError as refused:
+        # macOS refuses signals (EPERM, not ESRCH) to a process that is part-way
+        # through exiting, such as the simulator after the station has stopped.
+        # Only a process that then fails to exit is an error.
+        try:
+            process.wait(timeout=STOP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as timeout:
+            raise refused from timeout
+        return
+    try:
+        process.wait(timeout=STOP_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        with suppress(ProcessLookupError):
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
 
 
+@dataclass(frozen=True)
+class CandidateRun:
+    status: int
+    timed_out: bool
+    seconds: float
+
+
 def run_sim(
-    candidate: list[str], startup_timeout: float, work: Path, logs: Path, scene: Scene
-) -> int:
+    candidate: list[str],
+    startup_timeout: float,
+    work: Path,
+    logs: Path,
+    scene: Scene,
+    candidate_timeout: float | None,
+) -> CandidateRun:
     services: dict[str, subprocess.Popen[bytes]] = {}
     experiment = None
     station_env = {
@@ -186,17 +219,52 @@ def run_sim(
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
         )
+        started = time.monotonic()
+        timed_out = False
         while experiment.poll() is None:
             check_processes(services)
+            if (
+                candidate_timeout is not None
+                and time.monotonic() - started > candidate_timeout
+            ):
+                timed_out = True
+                stop(experiment)
+                break
             time.sleep(0.1)
         check_processes(services)
         status = experiment.wait()
-        return status if status >= 0 else 128 - status
+        return CandidateRun(
+            status=TIMEOUT_STATUS
+            if timed_out
+            else (status if status >= 0 else 128 - status),
+            timed_out=timed_out,
+            seconds=round(time.monotonic() - started, 2),
+        )
     finally:
         if experiment is not None:
             stop(experiment)
         for process in services.values():
             stop(process)
+
+
+def write_result(logs: Path, args: argparse.Namespace, run: CandidateRun) -> None:
+    # Written after the simulator has stopped, so its outcome file is final.
+    outcome_file = logs / SCENE_OUTCOME_FILE
+    result = {
+        "scene": args.scene,
+        "seed": args.seed,
+        "logs": str(logs),
+        "candidate_status": run.status,
+        "timed_out": run.timed_out,
+        "candidate_seconds": run.seconds,
+        "scene_outcome": json.loads(outcome_file.read_text())
+        if outcome_file.is_file()
+        else None,
+    }
+    text = json.dumps(result, indent=1)
+    (logs / "result.json").write_text(text)
+    if args.result_path is not None:
+        args.result_path.write_text(text)
 
 
 def handle_sigterm(signum: int, _frame: object) -> None:
@@ -217,6 +285,17 @@ def main() -> int:
     parser.add_argument(
         "--seed", type=int, help="Crate scene block placement (printed in mujoco.log)."
     )
+    parser.add_argument(
+        "--candidate-timeout",
+        type=float,
+        metavar="SECONDS",
+        help="Stop the candidate after this long; the run exits 124.",
+    )
+    parser.add_argument(
+        "--result-path",
+        type=Path,
+        help="Also write the run's result JSON here (it is always in the run's logs).",
+    )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.startup_timeout < 1:
@@ -236,10 +315,24 @@ def main() -> int:
         logs.mkdir(parents=True)
         try:
             scene = SCENES[args.scene](work, logs, args.seed)
-            return run_sim(candidate, args.startup_timeout, work, logs, scene)
+            run = run_sim(
+                candidate,
+                args.startup_timeout,
+                work,
+                logs,
+                scene,
+                args.candidate_timeout,
+            )
+            write_result(logs, args, run)
+            return run.status
         except KeyboardInterrupt:
             return 130
-        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.CalledProcessError,
+        ) as error:
             print(f"{error}\nLogs {logs}", file=sys.stderr)
             return 1
 

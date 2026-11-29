@@ -1,0 +1,118 @@
+import json
+import math
+
+import numpy as np
+from crate_scene.checks import build_crate_scene, move_blocks
+from crate_scene.evaluation import OutcomeRecorder, arms_touching, scene_outcome
+from mujoco_runtime import mujoco
+from test_full_scene import CONFIGS, LAYOUT, LAYOUT_FILE
+
+SETTLE_SECONDS = 1.0
+
+
+def settled_scene(tmp_path, seed=0):
+    model, data, blocks = build_crate_scene(
+        CONFIGS,
+        LAYOUT,
+        LAYOUT_FILE.blocks,
+        np.random.default_rng(seed),
+        tmp_path / "env.xml",
+    )
+    return model, data, blocks
+
+
+def step(model, data, seconds=SETTLE_SECONDS):
+    end = data.time + seconds
+    while data.time < end:
+        mujoco.mj_step(model, data)
+
+
+def test_untouched_blocks_are_not_in_the_crate(tmp_path):
+    model, data, blocks = settled_scene(tmp_path)
+    step(model, data)
+
+    outcome = scene_outcome(model, data, LAYOUT, [b.name for b in blocks])
+
+    assert outcome.blocks_in_crate == []
+    assert outcome.blocks_off_table == []
+
+
+def test_blocks_dropped_into_the_crate_count(tmp_path):
+    model, data, blocks = settled_scene(tmp_path)
+    crate = LAYOUT.crate
+    dropped = [
+        block.__class__(
+            **{**block.__dict__, "x": crate.x, "y": crate.y + offset, "z": 0.08}
+        )
+        for block, offset in zip(blocks, (-0.1, 0.0, 0.1), strict=True)
+    ]
+    move_blocks(model, data, dropped)
+    step(model, data)
+
+    outcome = scene_outcome(model, data, LAYOUT, [b.name for b in blocks])
+
+    assert sorted(outcome.blocks_in_crate) == sorted(b.name for b in blocks)
+
+
+def test_block_resting_on_the_crate_rim_is_not_in_it(tmp_path):
+    model, data, blocks = settled_scene(tmp_path)
+    half_x, _ = LAYOUT.crate.half_extents
+    on_wall = blocks[0].__class__(
+        **{
+            **blocks[0].__dict__,
+            "x": LAYOUT.crate.x - half_x + LAYOUT.crate.wall / 2,
+            "y": LAYOUT.crate.y,
+            "z": LAYOUT.crate.height + blocks[0].size_meters[2] / 2,
+            "yaw_radians": math.pi / 2,
+        }
+    )
+    move_blocks(model, data, [on_wall])
+
+    outcome = scene_outcome(model, data, LAYOUT, [on_wall.name])
+
+    assert outcome.blocks_in_crate == []
+
+
+def test_block_on_the_floor_is_off_the_table(tmp_path):
+    model, data, blocks = settled_scene(tmp_path)
+    fallen = blocks[0].__class__(
+        **{**blocks[0].__dict__, "x": LAYOUT.table.x_max + 0.3, "y": 0.0, "z": -0.7}
+    )
+    move_blocks(model, data, [fallen])
+    step(model, data, 0.2)
+
+    outcome = scene_outcome(model, data, LAYOUT, [fallen.name])
+
+    assert outcome.blocks_off_table == [fallen.name]
+
+
+def two_box_model(gap: float) -> tuple[mujoco.MjModel, mujoco.MjData]:
+    spec = mujoco.MjSpec()
+    for arm, x in (("left", -gap / 2 - 0.05), ("right", gap / 2 + 0.05)):
+        body = spec.worldbody.add_body(name=f"{arm}_link", pos=[x, 0, 0.5])
+        body.add_freejoint()
+        body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.05, 0.05, 0.05])
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    return model, data
+
+
+def test_arm_contact_is_detected_only_between_different_arms():
+    assert arms_touching(*two_box_model(gap=-0.01), ["left", "right"])
+    assert not arms_touching(*two_box_model(gap=0.05), ["left", "right"])
+
+
+def test_recorder_counts_contact_steps_and_writes_the_outcome(tmp_path):
+    model, data = two_box_model(gap=-0.01)
+    path = tmp_path / "outcome.json"
+    recorder = OutcomeRecorder(model, data, LAYOUT, [], ["left", "right"], path, seed=5)
+
+    for _ in range(3):
+        recorder.after_step()
+    recorder.write()
+
+    written = json.loads(path.read_text())
+    assert written["arm_contact_steps"] == 3
+    assert written["seed"] == 5
+    assert written["blocks_in_crate"] == []
