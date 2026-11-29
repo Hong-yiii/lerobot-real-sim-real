@@ -58,6 +58,33 @@ The runner uses the released native binaries and the fixture from the current
 checkout. A change to Rua's station or SDK source needs the separate
 [source build workflow](../docs/install-from-source.md).
 
+## Replay the timing experiment
+
+The timing candidate raises the coordinated joint speed cap from 0.25 to
+0.40 rad/s for a simulated two-arm pan move. The replay fixes the start and
+goal joints for each case, then reports controller duration, settled-feedback
+latency, per-arm completion skew and measured joint error.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py -- python hackathon/timing.py held-2
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py -- python hackathon/timing.py held-2 0.25
+```
+
+Use the shared two-slot launcher in place of the outer command during parallel
+experiments on `x1-dev`. Available cases are `tune-1` through `tune-3` and
+`held-1` through `held-3`.
+
+Across three held-out pairs, median controller duration fell from 1.484 to
+1.074 seconds. Median paired savings were 27.6%. Both speeds completed all
+six measured runs, with candidate joint error at most 0.017 rad. The station
+reports command completion skew, and joint feedback is sampled at 50 Hz.
+These timings cover motion in the fixture. Handoff and hardware timing remain
+to be measured in the delivered environment.
+
+See the [approach experiment](experiments/approach/README.md) and
+[cancellation recovery experiment](experiments/recovery/README.md) for
+paired MuJoCo replays.
+
 ## Connect the LeRobot environment
 
 Once the environment arrives, map its two arm names, joint order and base
