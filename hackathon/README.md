@@ -36,7 +36,8 @@ block reset. See the [crate scene guide](crate_scene/README.md).
 ## Score a candidate on the crate scene
 
 `evaluate.py` runs a candidate once per reset, each in a fresh isolated run, and
-scores the scene from simulator ground truth, which the candidate never sees. A
+scores the scene from simulator ground truth. The standard candidate interface
+provides camera and station observations. A
 trial is **clean** when all three blocks end in the crate, none leaves the table,
 and the arms never touch.
 
@@ -44,6 +45,23 @@ and the arms never touch.
 uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
   --resets tuning --label my-hypothesis --timeout 300 -- python my_candidate.py
 ```
+
+Pass `--jobs 4` to run four resets concurrently. Use `--sim-slots 2` with
+`--jobs 4` if several jobs should queue for two shared slots. Evaluations record
+the worker count, slot limit, wall time and candidate exits alongside the scene
+score. Trials appear in reset order in the saved record.
+
+Score the calibrated Rua script with the live pose input it requires.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
+  --resets tuning --label rua-baseline --jobs 2 --expose-crate-poses \
+  -- python hackathon/pick_place.py --all
+```
+
+The calibrated script only runs on seed 7. Other resets produce a candidate
+exit and still receive a scene score. Omit `--expose-crate-poses` for standard
+candidate comparisons with an observation-only scene interface.
 
 - Resets are fixed seeds in [`crate_scene/resets.toml`](crate_scene/resets.toml):
   10 `tuning` resets for iterating and 20 `heldout` resets for comparing a
@@ -76,8 +94,9 @@ the seed, simulation time and inter-arm contact count. The normal evaluator
 runs candidates without this snapshot.
 Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
-Two sandbox runs can be active across linked Git worktrees. Further launches
-wait for a slot before starting a station.
+Two sandbox runs can be active by default across linked Git worktrees. Further
+launches wait for a slot before starting a station. Pass `--sim-slots N`
+before the candidate command to use a larger shared slot pool deliberately.
 
 For Python task tools under `hackathon/`, use
 `from rua_sandbox import connect_sandbox` and
@@ -163,6 +182,66 @@ uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
 ```
 
 Omit `--all` for the single-block `cube_a` baseline.
+
+### Evaluate a one-block handoff
+
+This experiment starts from crate seed 7 and ends when the left arm has carried
+`cube_b` away from the exchange area and held it for half a simulated second.
+The verifier checks the right gripper has opened, the block follows the
+left tool, and the arms have no sampled contact.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 7 --expose-crate-poses -- python hackathon/handoff.py control
+```
+
+The `receiver_yaw` variant turns the receiving grasp a quarter turn.
+`staging_dwell` waits one additional second after the donor clears the table
+handoff. `direct` tests an airborne exchange and uses a coordinated Rua
+sequence to check inter-arm clearance during the receiver approach.
+`recover_yaw` starts with the quarter-turn grasp and replans once to the
+original grasp if preview refuses it, while the cube is still staged.
+Each run saves handoff events and a measured result in its run directory.
+
+### Try a long-bar airpass
+
+The seed-7 bar probe aligns the bar on the table and uses its measured pose to
+target the two ends. Both grippers must contact opposing faces at opposite ends
+before the donor opens. `--donor-lift` raises the bar before the receiver
+approaches. `--lift` tries lifting together after both grasps are verified.
+Both variants require 8 mm of table clearance at release and a measured carry
+by the receiver. The bar experiment is exploratory and writes a failed result
+when any of those checks block the transfer.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 7 --camera-right-inward-cm 7 --expose-crate-poses \
+  --record-rollout -- python hackathon/bar_handoff.py --donor-lift 0.107
+```
+
+The base shift follows the line between the bases from the one on the right of
+the external camera image. In this layout that is Rua's `left` arm. The fixture
+retains its base yaw, crate, camera and table. The unshifted fixture is the
+default. `--stage-xy`, `--stage-yaw`, `--reach`, `--receiver-reach` and
+`--offset` steer the rendezvous and the two grasps.
+
+### Compare four recorded runs
+
+An evaluation with `--jobs 4` records the external camera, both wrist cameras
+and the rollout trace for each trial. Open the printed `index.html` path to
+play or seek through four runs together. The videos sit alongside the HTML, so
+keep the output directory together when sharing it. Recording requires
+`ffmpeg`; use `--no-rollout` for a throughput-only run.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
+  --resets tuning --label baseline --jobs 4 --expose-crate-poses \
+  -- python hackathon/pick_place.py --all
+```
+
+To compare different commands on the same seed, record each `run_sim.py`
+launch with `--record-rollout` and `--result-path`, then pass the result files
+to `python hackathon/rollout_view.py --output runs/comparison`.
 
 ## Replay the timing experiment
 

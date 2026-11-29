@@ -67,7 +67,7 @@ class _ActuatorView:
 class _SiteView:
     id: int
 
-class _BodyView:
+class _NamedView:
     name: str
 
 class _NumericView:
@@ -81,7 +81,8 @@ class MjModel:
     mesh_vertadr: np.ndarray
     mesh_vert: np.ndarray
     mesh_vertnum: np.ndarray
-    def body(self, index: int) -> _BodyView: ...
+    def body(self, index: int) -> _NamedView: ...
+    def mesh(self, index: int) -> _NamedView: ...
     @classmethod
     def from_xml_path(cls, path: str) -> MjModel: ...
     def site(self, name: str) -> _SiteView: ...
@@ -103,6 +104,7 @@ class _PoseView:
 class _Contact:
     geom1: int
     geom2: int
+    pos: np.ndarray
 
 class MjData:
     time: float

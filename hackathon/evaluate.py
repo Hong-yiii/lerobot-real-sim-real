@@ -6,6 +6,7 @@
 
 
 import argparse
+import fcntl
 import hashlib
 import json
 import subprocess
@@ -13,7 +14,11 @@ import sys
 import tempfile
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+
+from rollout_view import write_view
+from run_sim import SIM_SLOTS, positive_integer
 
 ROOT = Path(__file__).resolve().parents[1]
 RESETS = ROOT / "hackathon/crate_scene/resets.toml"
@@ -54,7 +59,16 @@ def trial_summary(seed: int, result: dict | None, status: int) -> dict:
     }
 
 
-def run_trial(seed: int, candidate: list[str], timeout: float) -> dict:
+def run_trial(
+    seed: int,
+    candidate: list[str],
+    timeout: float,
+    *,
+    sim_slots: int = SIM_SLOTS,
+    expose_crate_poses: bool = False,
+    record_rollout: bool = False,
+    camera_right_inward_cm: float = 0,
+) -> dict:
     with tempfile.TemporaryDirectory() as directory:
         result_path = Path(directory) / "result.json"
         status = subprocess.run(
@@ -69,6 +83,12 @@ def run_trial(seed: int, candidate: list[str], timeout: float) -> dict:
                 str(timeout),
                 "--result-path",
                 str(result_path),
+                "--sim-slots",
+                str(sim_slots),
+                "--camera-right-inward-cm",
+                str(camera_right_inward_cm),
+                *(["--expose-crate-poses"] if expose_crate_poses else []),
+                *(["--record-rollout"] if record_rollout else []),
                 "--",
                 *candidate,
             ],
@@ -88,6 +108,7 @@ def summarise(trials: list[dict]) -> dict:
         "arm_contact_trials": sum(t["arm_contact_steps"] > 0 for t in scored),
         "blocks_off_table": sum(t["blocks_off_table"] for t in scored),
         "timeouts": sum(t["timed_out"] for t in scored),
+        "candidate_failures": sum(t["candidate_status"] != 0 for t in scored),
         "errors": len(trials) - len(scored),
     }
 
@@ -101,6 +122,31 @@ def main() -> int:
         "--label", required=True, help="Name of the hypothesis or reference."
     )
     parser.add_argument("--timeout", type=float, default=300, metavar="SECONDS")
+    parser.add_argument(
+        "--jobs",
+        type=positive_integer,
+        default=1,
+        help="Number of resets to evaluate concurrently",
+    )
+    parser.add_argument(
+        "--sim-slots",
+        type=positive_integer,
+        help="Shared simulator slots to use, defaulting to the larger of the normal limit and --jobs",
+    )
+    parser.add_argument(
+        "--expose-crate-poses",
+        action="store_true",
+        help="Allow a trusted simulator candidate to read live object poses",
+    )
+    parser.add_argument("--camera-right-inward-cm", type=float, default=0)
+    parser.add_argument(
+        "--rollout",
+        action=argparse.BooleanOptionalAction,
+        help="Capture the three cameras and write a side-by-side view, enabled by default with four jobs.",
+    )
+    parser.add_argument(
+        "--rollout-dir", type=Path, help="Output directory for the eval playback view"
+    )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     candidate = args.candidate[1:] if args.candidate[:1] == ["--"] else args.candidate
@@ -108,12 +154,39 @@ def main() -> int:
         parser.error("Give the candidate command after --")
 
     seeds = tomllib.loads(RESETS.read_text())[args.resets]
+    sim_slots = args.sim_slots or max(SIM_SLOTS, args.jobs)
+    record_rollout = (
+        args.rollout
+        if args.rollout is not None
+        else bool(args.rollout_dir or args.jobs == 4)
+    )
     started = time.time()
-    trials = []
-    for seed in seeds:
-        trial = run_trial(seed, candidate, args.timeout)
-        trials.append(trial)
-        print(json.dumps(trial), flush=True)
+    started_monotonic = time.monotonic()
+    results = {}
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [
+            pool.submit(
+                run_trial,
+                seed,
+                candidate,
+                args.timeout,
+                sim_slots=sim_slots,
+                expose_crate_poses=args.expose_crate_poses,
+                record_rollout=record_rollout,
+                camera_right_inward_cm=args.camera_right_inward_cm,
+            )
+            for seed in seeds
+        ]
+        try:
+            for future in as_completed(futures):
+                trial = future.result()
+                results[trial["seed"]] = trial
+                print(json.dumps(trial), flush=True)
+        except KeyboardInterrupt:
+            for future in futures:
+                future.cancel()
+            raise
+    trials = [results[seed] for seed in seeds]
     summary = summarise(trials)
     record = {
         "label": args.label,
@@ -121,21 +194,33 @@ def main() -> int:
         "commit": git("rev-parse", "HEAD"),
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "layout_sha256": hashlib.sha256(LAYOUT.read_bytes()).hexdigest(),
+        "camera_right_inward_cm": args.camera_right_inward_cm,
         "resets": args.resets,
         "seeds": seeds,
         "candidate": candidate,
+        "expose_crate_poses": args.expose_crate_poses,
+        "jobs": args.jobs,
+        "sim_slots": sim_slots,
         "timeout_seconds": args.timeout,
+        "wall_seconds": round(time.monotonic() - started_monotonic, 2),
         "summary": summary,
         "trials": trials,
     }
+    if record_rollout:
+        directory = args.rollout_dir or ROOT / "runs" / f"evaluation-{time.time_ns()}"
+        view = write_view(directory, args.label, trials)
+        record["rollout_view"] = str(view)
+        print(f"Rollout view: {view}")
     RECORDS.parent.mkdir(exist_ok=True)
     with RECORDS.open("a") as records:
+        fcntl.flock(records, fcntl.LOCK_EX)
         records.write(json.dumps(record) + "\n")
     print(
         f"{args.label}: {summary['clean']}/{summary['trials']} clean, "
         f"{summary['blocks_in_crate']}/{summary['blocks']} blocks in crate, "
         f"{summary['arm_contact_trials']} trials with arm contact, "
-        f"{summary['timeouts']} timeouts, {summary['errors']} errors. "
+        f"{summary['timeouts']} timeouts, {summary['candidate_failures']} candidate failures, "
+        f"{summary['errors']} missing outcomes. "
         f"Recorded in {RECORDS.relative_to(ROOT)}"
     )
     return 0 if summary["errors"] == 0 else 1

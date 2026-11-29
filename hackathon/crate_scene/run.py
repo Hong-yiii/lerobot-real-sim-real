@@ -23,12 +23,39 @@ from sim_plant import PlantArm, serve_plants
 
 from .checks import build_crate_scene
 from .evaluation import OutcomeRecorder
-from .layout import load_layout_file, solve_layout
+from .layout import load_layout_file, move_camera_right_arm_inward, solve_layout
 from .objects import SCENE_CAMERA_NAME
 from .profile import DEFAULT_LAYOUT
 
 CLI_HELP = 'Serves the crate scene to a station started with the generated profile.\n\nCameras: "scene" (the external camera) and "<arm>_wrist" on each arm. Launch through\nhackathon/run_sim.py --scene crate, which also generates and loads the profile.'
 command_line = cyclopts.App(help=CLI_HELP)
+
+
+def fingertip_points(
+    data: mujoco.MjData,
+    geom_bodies: list[str],
+    block_names: set[str],
+    fingertip_geoms: dict[int, str],
+) -> dict[str, dict[str, list[float]]]:
+    contacts: dict[str, dict[str, list[list[float]]]] = {}
+    for contact in data.contact[: data.ncon]:
+        for finger, other in (
+            (contact.geom1, contact.geom2),
+            (contact.geom2, contact.geom1),
+        ):
+            block = geom_bodies[other]
+            if block in block_names and finger in fingertip_geoms:
+                by_finger = contacts.setdefault(block, {})
+                by_finger.setdefault(fingertip_geoms[finger], []).append(
+                    contact.pos.tolist()
+                )
+    return {
+        block: {
+            finger: np.mean(points, axis=0).tolist()
+            for finger, points in fingers.items()
+        }
+        for block, fingers in contacts.items()
+    }
 
 
 @command_line.default
@@ -39,6 +66,7 @@ def main(
     seed: int | None = None,
     outcome_path: Path | None = None,
     state_path: Path | None = None,
+    camera_right_inward_cm: float = 0,
 ) -> None:
     # WHY: The harness stops the simulator with SIGTERM; unwind so the outcome is written.
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
@@ -46,7 +74,9 @@ def main(
         raise ValueError("A live pose snapshot requires an outcome recorder")
     configs = load_station_arms(socket_directory)
     layout_file = load_layout_file(layout)
-    solved = solve_layout(layout_file)
+    solved = move_camera_right_arm_inward(
+        solve_layout(layout_file), camera_right_inward_cm
+    )
     seed = secrets.randbits(32) if seed is None else seed
     model, data, blocks = build_crate_scene(
         configs,
@@ -85,6 +115,16 @@ def main(
 
     names = ["crate", *(block.name for block in blocks)]
     bodies = {name: data.body(name) for name in names}
+    block_names = {block.name for block in blocks}
+    geom_bodies = []
+    fingertip_geoms: dict[int, str] = {}
+    if state_path is not None:
+        geom_bodies = [model.body(int(i)).name for i in model.geom_bodyid]
+        for geom, kind in enumerate(model.geom_type):
+            if kind == mujoco.mjtGeom.mjGEOM_MESH.value:
+                name = model.mesh(int(model.geom_dataid[geom])).name
+                if name.endswith(("_fixed_finger", "_moving_finger")):
+                    fingertip_geoms[geom] = name
     next_sample = 0.0
 
     def after_step() -> None:
@@ -92,10 +132,17 @@ def main(
         if recorder is not None:
             recorder.after_step()
             if state_path is not None and data.time >= next_sample:
+                fingertips = fingertip_points(
+                    data, geom_bodies, block_names, fingertip_geoms
+                )
                 sample = {
                     "seed": seed,
                     "time_s": data.time,
                     "inter_arm_contact_steps": recorder.contact_steps,
+                    "fingertip_contacts": {
+                        block: sorted(fingers) for block, fingers in fingertips.items()
+                    },
+                    "fingertip_points_m": fingertips,
                     "bodies": {
                         name: {
                             "position_m": body.xpos.tolist(),

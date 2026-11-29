@@ -46,6 +46,7 @@ def prepare_scene(
     seed: int | None,
     *,
     expose_crate_poses: bool = False,
+    camera_right_inward_cm: float = 0,
 ) -> Scene:
     if name == "table":
         return Scene(
@@ -55,9 +56,21 @@ def prepare_scene(
         )
 
     profile = logs / "two-arm-crate.toml"
+    shift_arguments = (
+        ["--camera-right-inward-cm", str(camera_right_inward_cm)]
+        if camera_right_inward_cm
+        else []
+    )
     with (logs / "layout.log").open("wb") as log:
         subprocess.run(
-            [sys.executable, "-P", "-m", "crate_scene.profile", str(profile)],
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "crate_scene.profile",
+                str(profile),
+                *shift_arguments,
+            ],
             cwd=ROOT,
             env={**os.environ, "PYTHONPATH": SCENE_PYTHONPATH},
             stdout=log,
@@ -80,13 +93,14 @@ def prepare_scene(
             str(logs / SCENE_OUTCOME_FILE),
             *seed_arguments,
             *state_arguments,
+            *shift_arguments,
         ],
         state_file,
     )
 
 
 @contextmanager
-def simulator_slot() -> Generator[int]:
+def simulator_slot(limit: int = SIM_SLOTS) -> Generator[int]:
     git_directory = subprocess.check_output(
         [
             "git",
@@ -102,7 +116,7 @@ def simulator_slot() -> Generator[int]:
     lock_dir.mkdir(exist_ok=True)
     waiting = False
     while True:
-        for slot in range(1, SIM_SLOTS + 1):
+        for slot in range(1, limit + 1):
             with (lock_dir / f"{slot}.lock").open("a") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -174,9 +188,11 @@ def run_sim(
     logs: Path,
     scene: Scene,
     candidate_timeout: float | None,
+    record_rollout: bool = False,
 ) -> CandidateRun:
     services: dict[str, subprocess.Popen[bytes]] = {}
     experiment = None
+    recording = None
     station_env = {
         name: value
         for name, value in os.environ.items()
@@ -271,6 +287,22 @@ def run_sim(
                 "crate object state",
             )
             candidate_env["RUA_SCENE_STATE"] = str(state_file)
+        if record_rollout:
+            if not shutil.which("ffmpeg"):
+                raise RuntimeError("--record-rollout requires ffmpeg on PATH")
+            with (logs / "recording.log").open("wb") as log:
+                recording = subprocess.Popen(
+                    [sys.executable, str(ROOT / "hackathon/record_rollout.py")],
+                    env={
+                        **candidate_env,
+                        "TOKIO_WORKER_THREADS": candidate_env.get(
+                            "TOKIO_WORKER_THREADS", "2"
+                        ),
+                    },
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
         )
@@ -298,6 +330,8 @@ def run_sim(
     finally:
         if experiment is not None:
             stop(experiment)
+        if recording is not None:
+            stop(recording)
         for process in services.values():
             stop(process)
 
@@ -332,14 +366,40 @@ def handle_sigterm(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
+def positive_integer(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run a candidate in a fresh, isolated bimanual MuJoCo station."
     )
-    parser.add_argument("--startup-timeout", type=int, default=90, metavar="SECONDS")
+    parser.add_argument(
+        "--startup-timeout", type=positive_integer, default=90, metavar="SECONDS"
+    )
+    parser.add_argument(
+        "--sim-slots",
+        type=positive_integer,
+        default=SIM_SLOTS,
+        help="Number of shared simulator slots this launch may use",
+    )
     parser.add_argument("--scene", choices=("table", "crate"), default="table")
     parser.add_argument(
         "--seed", type=int, help="Block placement seed for the crate scene"
+    )
+    parser.add_argument(
+        "--camera-right-inward-cm",
+        type=float,
+        default=0,
+        help="Move the base on the right of the external camera toward the other base in the crate scene.",
+    )
+    parser.add_argument(
+        "--record-rollout",
+        action="store_true",
+        help="Record all three views to rollout.mp4 using ffmpeg.",
     )
     parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
     skills = parser.add_mutually_exclusive_group()
@@ -371,14 +431,14 @@ def main() -> int:
     )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.startup_timeout < 1:
-        parser.error("--startup-timeout must be positive")
     if not STATION_BINARY.is_file():
         parser.error("Run hackathon/setup.sh and launch with the MuJoCo uv project")
     if args.allow_pick_place and (args.scene, args.seed) != ("crate", 7):
         parser.error("--allow-pick-place requires --scene crate --seed 7")
     if args.expose_crate_poses and args.scene != "crate":
         parser.error("--expose-crate-poses requires --scene crate")
+    if args.camera_right_inward_cm and args.scene != "crate":
+        parser.error("--camera-right-inward-cm requires --scene crate")
     candidate = args.candidate
     if candidate[:1] == ["--"]:
         candidate = candidate[1:]
@@ -402,8 +462,12 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, handle_sigterm)
     try:
-        with simulator_slot() as slot:
-            print(f"Rua simulator slot {slot}/{SIM_SLOTS}", file=sys.stderr, flush=True)
+        with simulator_slot(args.sim_slots) as slot:
+            print(
+                f"Rua simulator slot {slot}/{args.sim_slots}",
+                file=sys.stderr,
+                flush=True,
+            )
             return run_in_workspace(
                 candidate,
                 args.startup_timeout,
@@ -412,6 +476,8 @@ def main() -> int:
                 args.candidate_timeout,
                 args.result_path,
                 expose_crate_poses=args.expose_crate_poses or args.allow_pick_place,
+                camera_right_inward_cm=args.camera_right_inward_cm,
+                record_rollout=args.record_rollout,
             )
     except KeyboardInterrupt:
         return 130
@@ -429,6 +495,8 @@ def run_in_workspace(
     result_path: Path | None,
     *,
     expose_crate_poses: bool = False,
+    camera_right_inward_cm: float = 0,
+    record_rollout: bool = False,
 ) -> int:
     with tempfile.TemporaryDirectory(prefix="rua-", dir="/tmp") as directory:
         work = Path(directory)
@@ -436,10 +504,21 @@ def run_in_workspace(
         logs.mkdir(parents=True)
         try:
             scene = prepare_scene(
-                name, work, logs, seed, expose_crate_poses=expose_crate_poses
+                name,
+                work,
+                logs,
+                seed,
+                expose_crate_poses=expose_crate_poses,
+                camera_right_inward_cm=camera_right_inward_cm,
             )
             run = run_sim(
-                candidate, startup_timeout, work, logs, scene, candidate_timeout
+                candidate,
+                startup_timeout,
+                work,
+                logs,
+                scene,
+                candidate_timeout,
+                record_rollout,
             )
             write_result(logs, name, seed, run, result_path)
             return run.status
