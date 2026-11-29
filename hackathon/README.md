@@ -1,14 +1,19 @@
 # Bimanual Rua experiments
 
-On `x1-dev`, use the released Rua station with a single MuJoCo scene containing
-two simulated SO-101 arms. The checked-in Python version, lockfile and robot
-asset pins define the environment.
+The experiment harness uses the released Rua station and a single MuJoCo
+scene containing two simulated SO-101 arms. The checked-in Python version,
+lockfile and robot asset pins define the environment. See the
+[project goals](../GOALS.md) for milestones and how to compare changes.
 
 ## Run the smoke check
 
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run
+these commands in your development shell. If you already have the checkout,
+pull `main` and start at `./hackathon/setup.sh`.
+
 ```sh
-ssh x1-dev
-cd ~/projects/lerobot-real-sim-real
+git clone https://github.com/Hong-yiii/lerobot-real-sim-real.git
+cd lerobot-real-sim-real
 ./hackathon/setup.sh
 uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py
 ```
@@ -35,12 +40,19 @@ inherits `HEBBIAN_STATION_URL` and `HEBBIAN_MEDIA_SERVER` for the station SDK an
 CLI, and `RUA_RUN_DIR` for outputs. Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
 
-The experiment branches start from the same baseline. On `x1-dev` their
-checkouts are `~/worktrees/lerobot-rua-exp-1`, `lerobot-rua-exp-2` and
-`lerobot-rua-exp-3`. Work in separate checkouts and start with at most two
-live simulator runs on the VM. Change one behavior per candidate and keep the
-scene, reset inputs and scoring fixed when comparing runs. Use held-out resets
-for the final baseline comparison once task scoring is available.
+Start each hypothesis from the same agreed baseline commit. From a fresh
+checkout, this creates a worktree at the commit you just cloned.
+
+```sh
+git worktree add -b codex/rua-approach ../lerobot-rua-approach HEAD
+cd ../lerobot-rua-approach
+./hackathon/setup.sh
+```
+
+On `x1-dev`, three prepared checkouts are available at
+`~/worktrees/lerobot-rua-exp-1`, `~/worktrees/lerobot-rua-exp-2`, and
+`~/worktrees/lerobot-rua-exp-3`. Start with at most two live simulator runs
+on that VM.
 
 The runner uses the released native binaries and the fixture from the current
 checkout. A change to Rua's station or SDK source needs the separate

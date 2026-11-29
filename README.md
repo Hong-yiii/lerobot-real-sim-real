@@ -1,3 +1,9 @@
+# Bimanual LeRobot hackathon
+
+We're building a repeatable two-arm handoff with Rua and LeRobot. Start with
+the [project goals](GOALS.md) and [Rua experiment quickstart](hackathon/README.md).
+The upstream Rua documentation follows.
+
 <p align="center">
   <a href="https://hebbianrobotics.com/">
     <img src="https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/examples/typescript/viewer/public/hebbian-logo.svg" alt="Hebbian Robotics" width="128">
@@ -97,11 +103,6 @@ Prebuilt wheels support Linux x86-64
 with `uv add hebbian-rua`, or choose an extra such as `uv add 'hebbian-rua[openai]'`.
 Run `uv run rua serve --help` for station options. The [hardware profile guide](docs/hardware.md)
 shows how to configure a station with an existing calibration.
-
-## Hackathon setup
-
-See the [bimanual experiment guide](hackathon/README.md) to set up Rua on
-`x1-dev` and run candidates in independent two-arm MuJoCo worlds.
 
 ## Robot support
 
