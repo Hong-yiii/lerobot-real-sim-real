@@ -1,3 +1,6 @@
+# CONSTRAINT: World frame (from the table sketch): the tabletop is z = 0 and the origin
+# is the table corner by the camera. +x runs along the camera's edge towards the left
+# arm's edge; +y runs towards the right arm's edge.
 import itertools
 import math
 import tomllib
@@ -16,8 +19,8 @@ Positive = Annotated[float, Field(gt=0)]
 Fraction = Annotated[float, Field(ge=0, le=1)]
 
 SOLVER_ITERATIONS = 100
-# WHY: Below this offset from the line through both arm bases, left and right are undefined.
-MINIMUM_CRATE_OFFSET_METERS = 0.01
+# WHY: Below this offset from the camera-to-right-arm line, the table's sides are undefined.
+MINIMUM_LEFT_ARM_OFFSET_METERS = 0.01
 
 
 class _Strict(BaseModel):
@@ -30,9 +33,10 @@ class Distance(_Strict):
 
 
 class TableSpec(_Strict):
-    behind_arms_cm: Positive
-    beside_arms_cm: Positive
-    beyond_camera_cm: Positive
+    # CONSTRAINT: Angle between the camera-to-right-arm line and the camera's table edge.
+    camera_to_right_arm_degrees: Annotated[float, Field(gt=0, lt=90)]
+    # CONSTRAINT: How far inside the table edges the arm bases and the camera sit.
+    edge_margin_cm: Positive
 
 
 class CrateSpec(_Strict):
@@ -53,8 +57,9 @@ class CameraSpec(_Strict):
 
 
 class ArmSpec(_Strict):
-    # CONSTRAINT: Zero yaw faces +x, from the arms towards the crate; positive turns left.
-    yaw_degrees: float = 0.0
+    # CONSTRAINT: Unset, the arm faces straight into the table from its nearest edge.
+    # Otherwise zero yaw faces +x and positive turns anticlockwise seen from above.
+    yaw_degrees: float | None = None
 
 
 class BlockSpec(_Strict):
@@ -129,8 +134,8 @@ class CratePose:
 
     @property
     def half_extents(self) -> tuple[float, float]:
-        # CONSTRAINT: At yaw zero the long side runs along y and faces the arms.
-        return self.width / 2, self.length / 2
+        # CONSTRAINT: At yaw zero the long side runs along the table's x edge, as in the sketch.
+        return self.length / 2, self.width / 2
 
 
 @dataclass(frozen=True)
@@ -193,43 +198,74 @@ def _refine(positions: np.ndarray, distances: np.ndarray) -> np.ndarray:
 
 
 def _to_world_frame(
-    positions: dict[PointName, np.ndarray],
+    positions: dict[PointName, np.ndarray], camera_to_right_arm: float, margin: float
 ) -> dict[PointName, np.ndarray]:
-    arms = positions["right_arm"] - positions["left_arm"]
-    to_crate = positions["crate"] - positions["left_arm"]
-    crate_offset = abs(arms[0] * to_crate[1] - arms[1] * to_crate[0]) / np.linalg.norm(
-        arms
-    )
-    if crate_offset < MINIMUM_CRATE_OFFSET_METERS:
+    camera = positions["camera"]
+    to_right = positions["right_arm"] - camera
+    to_left = positions["left_arm"] - camera
+    side = to_right[0] * to_left[1] - to_right[1] * to_left[0]
+    if abs(side) / np.linalg.norm(to_right) < MINIMUM_LEFT_ARM_OFFSET_METERS:
         raise ValueError(
-            "The crate lies on the line through both arm bases, so the arms' left and "
-            "right sides are undefined. Check the distances in layout.toml."
+            "The left arm lies on the line from the camera to the right arm, so the "
+            "table's sides are undefined. Check the distances in layout.toml."
         )
-    origin = (positions["left_arm"] + positions["right_arm"]) / 2
-    forward = positions["crate"] - origin
-    angle = math.atan2(forward[1], forward[0])
+    # CONSTRAINT: The sketch has the left arm clockwise of the camera-to-right-arm line.
+    mirror = np.array([1.0, -1.0]) if side > 0 else np.array([1.0, 1.0])
+    mirrored = {name: (p - camera) * mirror for name, p in positions.items()}
+    current = math.atan2(*reversed(mirrored["right_arm"]))
+    turn = camera_to_right_arm - current
     rotation = np.array(
-        [[math.cos(-angle), -math.sin(-angle)], [math.sin(-angle), math.cos(-angle)]]
+        [[math.cos(turn), -math.sin(turn)], [math.sin(turn), math.cos(turn)]]
     )
-    world = {name: rotation @ (p - origin) for name, p in positions.items()}
-    if world["left_arm"][1] < world["right_arm"][1]:
-        world = {name: p * [1.0, -1.0] for name, p in world.items()}
-    return world
+    rotated = {name: rotation @ p for name, p in mirrored.items()}
+    corner = np.min(list(rotated.values()), axis=0) - margin
+    return {name: p - corner for name, p in rotated.items()}
+
+
+def _table_bounds(points: dict[PointName, np.ndarray], margin: float) -> TableBounds:
+    upper = np.max(list(points.values()), axis=0) + margin
+    return TableBounds(
+        x_min=0.0, x_max=float(upper[0]), y_min=0.0, y_max=float(upper[1])
+    )
+
+
+def _arm_yaw(spec: ArmSpec, base: np.ndarray, table: TableBounds) -> float:
+    if spec.yaw_degrees is None:
+        return _facing_into_table(float(base[0]), float(base[1]), table)
+    return math.radians(spec.yaw_degrees)
+
+
+def _facing_into_table(x: float, y: float, table: TableBounds) -> float:
+    edges = {
+        x - table.x_min: 0.0,
+        table.x_max - x: math.pi,
+        y - table.y_min: math.pi / 2,
+        table.y_max - y: -math.pi / 2,
+    }
+    return edges[min(edges)]
 
 
 def solve_points(
     distances_meters: dict[frozenset[PointName], float],
+    camera_to_right_arm: float,
+    margin: float,
 ) -> dict[PointName, np.ndarray]:
     matrix = np.zeros((len(POINTS), len(POINTS)))
     for (i, a), (j, b) in itertools.combinations(enumerate(POINTS), 2):
         matrix[i, j] = matrix[j, i] = distances_meters[frozenset((a, b))]
     solved = _refine(_initial_guess(matrix), matrix)
-    return _to_world_frame(dict(zip(POINTS, solved, strict=True)))
+    return _to_world_frame(
+        dict(zip(POINTS, solved, strict=True)), camera_to_right_arm, margin
+    )
 
 
 def solve_layout(layout: LayoutFile) -> Layout:
     measured = {frozenset(d.between): d.cm / 100 for d in layout.distances}
-    points = solve_points(measured)
+    margin = layout.table.edge_margin_cm / 100
+    points = solve_points(
+        measured, math.radians(layout.table.camera_to_right_arm_degrees), margin
+    )
+    table = _table_bounds(points, margin)
     crate_xy = points["crate"]
     crate = CratePose(
         x=float(crate_xy[0]),
@@ -251,7 +287,11 @@ def solve_layout(layout: LayoutFile) -> Layout:
         target=(
             (crate.x, crate.y, crate.height / 2)
             if layout.camera.look_at == "crate"
-            else (crate.x / 2, crate.y / 2, 0.0)
+            else (
+                (points["left_arm"][0] + points["right_arm"][0]) / 4 + crate.x / 2,
+                (points["left_arm"][1] + points["right_arm"][1]) / 4 + crate.y / 2,
+                0.0,
+            )
         ),
         field_of_view_degrees=layout.camera.field_of_view_degrees,
     )
@@ -259,18 +299,10 @@ def solve_layout(layout: LayoutFile) -> Layout:
         arm: ArmPose(
             x=float(points[point][0]),
             y=float(points[point][1]),
-            yaw_radians=math.radians(layout.arms[arm].yaw_degrees),
+            yaw_radians=_arm_yaw(layout.arms[arm], points[point], table),
         )
         for arm, point in ARM_POINTS.items()
     }
-    arm_xs = [pose.x for pose in arms.values()]
-    arm_ys = [pose.y for pose in arms.values()]
-    table = TableBounds(
-        x_min=min(arm_xs) - layout.table.behind_arms_cm / 100,
-        x_max=camera.position[0] + layout.table.beyond_camera_cm / 100,
-        y_min=min(arm_ys) - layout.table.beside_arms_cm / 100,
-        y_max=max(arm_ys) + layout.table.beside_arms_cm / 100,
-    )
     residuals = {
         tuple(d.between): 100
         * float(np.linalg.norm(points[d.between[0]] - points[d.between[1]]))

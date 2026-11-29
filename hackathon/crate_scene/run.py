@@ -1,6 +1,8 @@
 import io
 import json
 import secrets
+import signal
+import sys
 from pathlib import Path
 
 import cyclopts
@@ -20,6 +22,7 @@ from settings import MujocoSettings
 from sim_plant import PlantArm, serve_plants
 
 from .checks import build_crate_scene
+from .evaluation import OutcomeRecorder
 from .layout import load_layout_file, solve_layout
 from .objects import SCENE_CAMERA_NAME
 from .profile import DEFAULT_LAYOUT
@@ -34,7 +37,13 @@ def main(
     *,
     layout: Path = DEFAULT_LAYOUT,
     seed: int | None = None,
+    outcome_path: Path | None = None,
+    state_path: Path | None = None,
 ) -> None:
+    # WHY: The harness stops the simulator with SIGTERM; unwind so the outcome is written.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+    if state_path is not None and outcome_path is None:
+        raise ValueError("A live pose snapshot requires an outcome recorder")
     configs = load_station_arms(socket_directory)
     layout_file = load_layout_file(layout)
     solved = solve_layout(layout_file)
@@ -60,6 +69,47 @@ def main(
     # WHY: Creating the GL context lazily on the first camera request can outlast the
     # media companion's timeout on macOS; create it now, on the simulator thread.
     renderer = mujoco.Renderer(model, FRAME_HEIGHT, FRAME_WIDTH)
+    recorder = (
+        None
+        if outcome_path is None
+        else OutcomeRecorder(
+            model,
+            data,
+            solved,
+            [b.name for b in blocks],
+            list(configs),
+            outcome_path,
+            seed,
+        )
+    )
+
+    names = ["crate", *(block.name for block in blocks)]
+    bodies = {name: data.body(name) for name in names}
+    next_sample = 0.0
+
+    def after_step() -> None:
+        nonlocal next_sample
+        if recorder is not None:
+            recorder.after_step()
+            if state_path is not None and data.time >= next_sample:
+                sample = {
+                    "seed": seed,
+                    "time_s": data.time,
+                    "inter_arm_contact_steps": recorder.contact_steps,
+                    "bodies": {
+                        name: {
+                            "position_m": body.xpos.tolist(),
+                            "rotation": body.xmat.tolist(),
+                        }
+                        for name, body in bodies.items()
+                    },
+                }
+                # WHY: The candidate reads concurrently with the physics loop.
+                pending = state_path.with_suffix(".tmp")
+                pending.write_text(json.dumps(sample))
+                pending.replace(state_path)
+                next_sample = data.time + 0.05
+        cameras.serve_pending()
 
     def render(camera: str) -> bytes:
         renderer.update_scene(data, camera=camera_views[camera])
@@ -95,44 +145,10 @@ def main(
             step_timeout_seconds=config.sim_plant.reply_timeout_seconds,
         )
     try:
-        state_file = socket_directory / "scene-state.json"
-        next_sample = 0.0
-        names = ["crate", *(block.name for block in blocks)]
-        bodies = {name: data.body(name) for name in names}
-        sides = [
-            model.body(int(body)).name.partition("_")[0] for body in model.geom_bodyid
-        ]
-        inter_arm_contact_steps = 0
-
-        def after_step() -> None:
-            nonlocal next_sample, inter_arm_contact_steps
-            if any(
-                {sides[contact.geom1], sides[contact.geom2]} == {"left", "right"}
-                for contact in data.contact
-            ):
-                inter_arm_contact_steps += 1
-            if data.time >= next_sample:
-                sample = {
-                    "seed": seed,
-                    "time_s": data.time,
-                    "inter_arm_contact_steps": inter_arm_contact_steps,
-                    "bodies": {
-                        name: {
-                            "position_m": body.xpos.tolist(),
-                            "rotation": body.xmat.tolist(),
-                        }
-                        for name, body in bodies.items()
-                    },
-                }
-                # WHY: The candidate reads concurrently with the physics loop.
-                pending = state_file.with_suffix(".tmp")
-                pending.write_text(json.dumps(sample))
-                pending.replace(state_file)
-                next_sample = data.time + 0.05
-            cameras.serve_pending()
-
         serve_plants(model, data, arms, socket_directory, after_step=after_step)
     finally:
+        if recorder is not None:
+            recorder.write()
         cameras.close()
         renderer.close()
 
