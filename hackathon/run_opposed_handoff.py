@@ -22,7 +22,6 @@ from ground_airpass import (
     plan_presentation,
 )
 from opposed_handoff import (
-    GRIP_FROM_CENTER,
     Meeting,
     arm_choices,
     pose_score,
@@ -50,6 +49,9 @@ from hebbian_rua.client.contract.station_api import (
 )
 from hebbian_rua.client.station_client import Lease, StationClient
 from hebbian_rua.client.station_types import CommandResult
+
+DEFAULT_PITCH_DEG = 10.0
+DEFAULT_RECEIVER_GRIP_DISTANCE = 0.030
 
 
 @dataclass(frozen=True)
@@ -146,7 +148,7 @@ class SequentialHandoff:
 @dataclass(frozen=True)
 class EndGrasp:
     pad_offset: float
-    grip_distance: float = GRIP_FROM_CENTER
+    grip_distance: float = DEFAULT_RECEIVER_GRIP_DISTANCE
 
 
 @dataclass(frozen=True)
@@ -529,7 +531,7 @@ async def preview_pickup(state: Path, pick_distance: float) -> dict[str, object]
 
 async def run_airpass(
     receiver_grasp: EndGrasp,
-    pitch: float = math.radians(10.0),
+    pitch: float = math.radians(DEFAULT_PITCH_DEG),
     allow_crosswise: bool = True,
     pick_distance: float = 0.0,
     preview_only: bool = False,
@@ -593,10 +595,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Pick up the tabletop bar, yaw and roll it, then pass it in the air"
     )
-    parser.add_argument("--pitch-deg", type=float, default=10.0)
+    parser.add_argument("--pitch-deg", type=float, default=DEFAULT_PITCH_DEG)
     parser.add_argument("--pickup-distance", type=float, default=0.0)
     parser.add_argument("--receiver-pad-offset", type=float, default=0.018)
-    parser.add_argument("--receiver-grip-distance", type=float, default=0.030)
+    parser.add_argument(
+        "--receiver-grip-distance", type=float, default=DEFAULT_RECEIVER_GRIP_DISTANCE
+    )
     parser.add_argument("--end-on", action="store_true")
     parser.add_argument(
         "--preview-pickup",
