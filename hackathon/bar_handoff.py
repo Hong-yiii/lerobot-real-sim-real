@@ -315,24 +315,31 @@ async def raise_donor(
     yaw = donor_pose.orientation.jaw_yaw_radians
     if yaw is None:
         raise RuntimeError("Missing donor yaw after grasp")
-    point = [*donor_pose.position[:2], height]
-    for tilt in (0.0, 0.22, 0.4, 0.6):
-        grasp = GraspOrientation(
-            approach=ApproachDirection([0.0, -math.sin(tilt), -math.cos(tilt)]),
-            jaw_yaw_radians=yaw,
-        )
+    x, y = donor_pose.position[:2]
+    for point in ([x, y, height], [x, y + 0.026, height]):
         try:
-            await donor.project("donor_air_lift", point, grasp)
+            natural = await donor.project("donor_lift_preview", point, None)
         except RuntimeError:
             continue
-        await donor.move("donor_air_lift", point, grasp, speed=0.22)
-        lowest = table_clearance(donor)
-        donor.event("inspect_air_lift", bar_clearance_m=lowest)
-        if lowest < 0.008 or not contact_measurements(donor.sample(), "right"):
-            raise RuntimeError(
-                f"Donor could not hold the bar clear of the table ({lowest:.3f} m)"
-            )
-        return
+        approaches = (
+            "down",
+            ApproachDirection(natural.orientation.approach),
+            ApproachDirection([0.0, -math.sin(0.4), -math.cos(0.4)]),
+        )
+        for approach in approaches:
+            grasp = GraspOrientation(approach=approach, jaw_yaw_radians=yaw)
+            try:
+                await donor.project("donor_air_lift", point, grasp)
+            except RuntimeError:
+                continue
+            await donor.move("donor_air_lift", point, grasp, speed=0.22)
+            lowest = table_clearance(donor)
+            donor.event("inspect_air_lift", bar_clearance_m=lowest)
+            if lowest < 0.008 or not contact_measurements(donor.sample(), "right"):
+                raise RuntimeError(
+                    f"Donor could not hold the bar clear of the table ({lowest:.3f} m)"
+                )
+            return
     raise RuntimeError(
         f"No donor approach could reach the airpass height {height:.3f} m"
     )
@@ -379,7 +386,7 @@ async def run(
             approach="down",
             jaw_yaw_radians=yaw_left,
         )
-        if not donor_lift:
+        if not (donor_lift or lift):
             await receiver.move(
                 "receiver_preorient", [0.648, 0.222, 0.053], near, speed=0.19
             )
