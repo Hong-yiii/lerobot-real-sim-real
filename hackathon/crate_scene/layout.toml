@@ -1,0 +1,88 @@
+# The real table, measured with a phone (AR measure) on 2026-11-29.
+# Edit these numbers and restart: arm poses, crate and camera are recomputed.
+#
+# Points:
+#   left_arm  = the rear arm (red/orange), base centre
+#   right_arm = the front arm (white, black base), base centre
+#   crate     = centre of the crate
+#   camera    = the fixed scene camera
+# "Left" and "right" are as seen standing behind the arms, facing the crate.
+# Distances are treated as horizontal, along the tabletop. All six pairs are required.
+
+[[distances]]
+between = ["left_arm", "right_arm"]
+cm = 56
+
+[[distances]]
+between = ["left_arm", "crate"]
+cm = 38
+
+[[distances]]
+between = ["right_arm", "crate"]
+cm = 43
+
+[[distances]]
+between = ["crate", "camera"]
+cm = 31
+
+[[distances]]
+between = ["left_arm", "camera"]
+cm = 69
+
+[[distances]]
+between = ["right_arm", "camera"]
+cm = 75
+
+[table]
+# Where the table's edges are, from the top-view photo. All ESTIMATES: measure them.
+behind_arms_cm = 10     # from the arm bases back to the rear edge
+beside_arms_cm = 15     # from each arm base out to its side edge
+beyond_camera_cm = 20   # from the camera to the front edge
+
+[crate]
+length_cm = 40        # long side; ESTIMATE from photo
+width_cm = 35         # ESTIMATE
+height_cm = 15        # ESTIMATE
+wall_cm = 0.8         # ESTIMATE
+mass_kg = 0.5         # ESTIMATE
+# 0 = long side faces the arms. Rotate if the real crate sits differently.
+yaw_degrees = 0
+
+[camera]
+height_cm = 45              # lens height above the table (user, 2026-11-29: "about 45 cm")
+field_of_view_degrees = 60  # ESTIMATE: vertical field of view
+# "workspace" = midway between the arm bases and the crate, on the tabletop;
+# "crate" = the crate centre. ESTIMATE: aim the real camera and match it here.
+look_at = "workspace"
+
+# Direction each arm faces: 0 = straight ahead (+x, from the arms towards the crate);
+# positive turns left. ESTIMATE: both straight ahead. Turning both arms to face the
+# crate centre puts the left gripper's resting pose 3.5 cm inside the crate, so the
+# real arms cannot be mounted that way with these measurements.
+[arms.left]
+yaw_degrees = 0
+
+[arms.right]
+yaw_degrees = 0
+
+[blocks]
+# A block's centre is placed within this distance of at least one arm base.
+reach_min_cm = 12
+reach_max_cm = 28
+# Gap kept between blocks, and between a block and the crate.
+clearance_cm = 3
+
+[[blocks.items]]
+name = "cube_a"
+size_cm = [4, 4, 4]     # ESTIMATE
+rgba = [0.85, 0.72, 0.52, 1]
+
+[[blocks.items]]
+name = "cube_b"
+size_cm = [4, 4, 4]     # ESTIMATE
+rgba = [0.85, 0.72, 0.52, 1]
+
+[[blocks.items]]
+name = "bar"
+size_cm = [12, 4, 3]    # ESTIMATE
+rgba = [0.88, 0.78, 0.6, 1]

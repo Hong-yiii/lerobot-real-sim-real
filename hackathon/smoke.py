@@ -3,7 +3,7 @@ import io
 import json
 
 from PIL import Image
-from rua_sandbox import ARMS, connect_sandbox
+from rua_sandbox import ARMS, SCENE_CAMERAS, connect_sandbox, sandbox_profile
 
 from hebbian_rua.client.contract.station_api import (
     ActionSequenceCompleted,
@@ -15,8 +15,6 @@ from hebbian_rua.client.contract.station_api import (
     StationState,
 )
 from hebbian_rua.client.station_types import CommandResult
-
-CAMERAS = ("sim_overview", "sim_left_wrist", "sim_right_wrist")
 
 
 async def check_motion() -> dict[str, float]:
@@ -77,7 +75,7 @@ async def check_motion() -> dict[str, float]:
             arm.arm: round(arm.measured_joints[0] - before[arm.arm][0], 4)
             for arm in after.arms
         }
-        for camera in CAMERAS:
+        for camera in SCENE_CAMERAS[sandbox_profile()]:
             frame = await station.camera_jpeg(camera)
             with Image.open(io.BytesIO(frame.jpeg), formats=["JPEG"]) as image:
                 image.verify()
@@ -87,7 +85,15 @@ async def check_motion() -> dict[str, float]:
 async def main() -> None:
     async with asyncio.timeout(30):
         deltas = await check_motion()
-    print(json.dumps({"passed": True, "pan_delta_rad": deltas, "cameras": CAMERAS}))
+    print(
+        json.dumps(
+            {
+                "passed": True,
+                "pan_delta_rad": deltas,
+                "cameras": SCENE_CAMERAS[sandbox_profile()],
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

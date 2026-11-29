@@ -13,17 +13,53 @@ import tempfile
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
-from rua_sandbox import ARMS, PROFILE
+from rua_sandbox import ARMS, CRATE_PROFILE, TABLE_PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "examples/mujoco_sim"
 STATION_BINARY = Path(sys.executable).with_name("rua")
 STATION_ADDRESS = re.compile(r"^HTTP on (http://127\.0\.0\.1:[1-9]\d*)$", re.MULTILINE)
 SIM_SLOTS = 2
+SCENE_PYTHONPATH = os.pathsep.join([str(FIXTURE), str(ROOT / "hackathon")])
+
+
+@dataclass(frozen=True)
+class Scene:
+    profile_name: str
+    profile: Path
+    simulator: list[str]
+
+
+def prepare_scene(name: str, work: Path, logs: Path, seed: int | None) -> Scene:
+    if name == "table":
+        return Scene(
+            TABLE_PROFILE,
+            FIXTURE / "profiles/bimanual.toml",
+            [str(FIXTURE / "run.py"), "--socket-directory", str(work)],
+        )
+
+    profile = logs / "two-arm-crate.toml"
+    with (logs / "layout.log").open("wb") as log:
+        subprocess.run(
+            [sys.executable, "-P", "-m", "crate_scene.profile", str(profile)],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONPATH": SCENE_PYTHONPATH},
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+        )
+    seed_arguments = [] if seed is None else ["--seed", str(seed)]
+    # CONSTRAINT: -P keeps the checkout's hebbian_rua source off the import path.
+    return Scene(
+        CRATE_PROFILE,
+        profile,
+        ["-P", "-m", "crate_scene.run", str(work), *seed_arguments],
+    )
 
 
 @contextmanager
@@ -92,7 +128,7 @@ def stop(process: subprocess.Popen[bytes]) -> None:
 
 
 def run_sim(
-    candidate: list[str], startup_timeout: float, work: Path, logs: Path
+    candidate: list[str], startup_timeout: float, work: Path, logs: Path, scene: Scene
 ) -> int:
     services: dict[str, subprocess.Popen[bytes]] = {}
     experiment = None
@@ -116,7 +152,7 @@ def run_sim(
                     "serve",
                     "--local-only-no-remote-cameras",
                     "--profile",
-                    str(FIXTURE / "profiles/bimanual.toml"),
+                    str(scene.profile),
                     "--work-directory",
                     str(work),
                     "--trace-directory",
@@ -144,18 +180,13 @@ def run_sim(
         server = wait_for(
             station_address, deadline, services, "station and plant sockets"
         )
-        sim_env = station_env.copy()
+        sim_env = {**station_env, "PYTHONPATH": SCENE_PYTHONPATH}
         if sys.platform == "linux":
             sim_env.setdefault("MUJOCO_GL", "egl")
             sim_env["PYOPENGL_PLATFORM"] = sim_env["MUJOCO_GL"]
         with (logs / "mujoco.log").open("wb") as log:
             services["MuJoCo"] = subprocess.Popen(
-                [
-                    sys.executable,
-                    str(FIXTURE / "run.py"),
-                    "--socket-directory",
-                    str(work),
-                ],
+                [sys.executable, *scene.simulator],
                 cwd=ROOT,
                 env=sim_env,
                 start_new_session=True,
@@ -172,7 +203,7 @@ def run_sim(
             except (URLError, TimeoutError):
                 return None
             measured = {arm["arm"] for arm in state["arms"] if arm["measured_joints"]}
-            if state.get("robot") == PROFILE and measured == set(ARMS):
+            if state.get("robot") == scene.profile_name and measured == set(ARMS):
                 return True
             return None
 
@@ -183,6 +214,7 @@ def run_sim(
             "HEBBIAN_STATION_URL": server,
             "HEBBIAN_MEDIA_SERVER": server,
             "RUA_RUN_DIR": str(logs),
+            "RUA_SCENE": scene.profile_name,
         }
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
@@ -209,6 +241,10 @@ def main() -> int:
         description="Run a candidate in a fresh, isolated bimanual MuJoCo station."
     )
     parser.add_argument("--startup-timeout", type=int, default=90, metavar="SECONDS")
+    parser.add_argument("--scene", choices=("table", "crate"), default="table")
+    parser.add_argument(
+        "--seed", type=int, help="Block placement seed for the crate scene"
+    )
     parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
     parser.add_argument(
         "--allow-readiness-motion",
@@ -244,7 +280,9 @@ def main() -> int:
     try:
         with simulator_slot() as slot:
             print(f"Rua simulator slot {slot}/{SIM_SLOTS}", file=sys.stderr, flush=True)
-            return run_in_workspace(candidate, args.startup_timeout)
+            return run_in_workspace(
+                candidate, args.startup_timeout, args.scene, args.seed
+            )
     except KeyboardInterrupt:
         return 130
     except (OSError, subprocess.CalledProcessError) as error:
@@ -252,14 +290,22 @@ def main() -> int:
         return 1
 
 
-def run_in_workspace(candidate: list[str], startup_timeout: int) -> int:
+def run_in_workspace(
+    candidate: list[str], startup_timeout: int, name: str, seed: int | None
+) -> int:
     with tempfile.TemporaryDirectory(prefix="rua-", dir="/tmp") as directory:
         work = Path(directory)
         logs = ROOT / "runs/mujoco" / work.name
         logs.mkdir(parents=True)
         try:
-            return run_sim(candidate, startup_timeout, work, logs)
-        except (OSError, RuntimeError, ValueError) as error:
+            scene = prepare_scene(name, work, logs, seed)
+            return run_sim(candidate, startup_timeout, work, logs, scene)
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.CalledProcessError,
+        ) as error:
             print(f"{error}\nLogs {logs}", file=sys.stderr)
             return 1
 

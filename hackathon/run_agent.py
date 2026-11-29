@@ -6,10 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from crate_scene.layout import load_layout_file
+from crate_scene.profile import DEFAULT_LAYOUT
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import TextContent, ToolAnnotations
-from rua_sandbox import connect_sandbox
-from smoke import CAMERAS, check_motion
+from rua_sandbox import CRATE_PROFILE, SCENE_CAMERAS, connect_sandbox, sandbox_profile
+from smoke import check_motion
 
 MODEL = "gpt-6.2-sol"
 SERVICE_TIER = "fast"
@@ -18,6 +20,8 @@ READY_SKILL = "bimanual_readiness"
 
 def serve(station_url: str, audit: Path) -> None:
     os.environ["HEBBIAN_STATION_URL"] = station_url
+    profile = sandbox_profile()
+    overview_camera = SCENE_CAMERAS[profile][0]
     server = FastMCP("Rua bimanual MuJoCo")
     observed = False
     requested = False
@@ -35,9 +39,14 @@ def serve(station_url: str, audit: Path) -> None:
         nonlocal observed
         async with asyncio.timeout(8), connect_sandbox() as station:
             state = await station.state()
+            objects = []
+            if profile == CRATE_PROFILE:
+                layout = load_layout_file(DEFAULT_LAYOUT)
+                objects = ["crate", *(block.name for block in layout.blocks.items)]
             report = {
                 "fixture": state.robot,
-                "movable_objects": [],
+                "scene_camera": overview_camera,
+                "configured_objects": objects,
                 "arms": {
                     arm.arm: {
                         "mode": arm.mode.value,
@@ -47,7 +56,7 @@ def serve(station_url: str, audit: Path) -> None:
                     for arm in state.arms
                 },
             }
-            frame = await station.camera_jpeg("sim_overview")
+            frame = await station.camera_jpeg(overview_camera)
         observed = True
         record("observe_scene", report)
         return [
@@ -102,6 +111,7 @@ def run_agent(intent: str, allow_readiness_motion: bool) -> None:
             str(audit),
         ],
         "mcp_servers.rua.required": True,
+        "mcp_servers.rua.env.RUA_SCENE": sandbox_profile(),
     }
     if not allow_readiness_motion:
         settings["mcp_servers.rua.enabled_tools"] = ["observe_scene"]
@@ -164,7 +174,7 @@ def run_agent(intent: str, allow_readiness_motion: bool) -> None:
         execution = {
             "status": "verified",
             "pan_delta_rad": asyncio.run(asyncio.wait_for(check_motion(), timeout=30)),
-            "valid_camera_frames": len(CAMERAS),
+            "valid_camera_frames": len(SCENE_CAMERAS[sandbox_profile()]),
         }
     summary = json.dumps(
         {

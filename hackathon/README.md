@@ -1,8 +1,9 @@
 # Bimanual Rua sandbox
 
 Use Rua as the default execution layer for bimanual experiments. The sandbox
-runs the released Rua station and one MuJoCo scene with two simulated SO-101 arms. The checked-in Python version,
-lockfile and robot asset pins define the environment. See the
+runs the released Rua station and one MuJoCo scene with two simulated SO-101
+arms. The checked-in Python version, lockfile and robot asset pins define the
+environment. See the
 [project goals](../GOALS.md) for milestones and how to compare changes.
 
 ## Run the smoke check
@@ -24,6 +25,14 @@ one coordinated motion step. It checks both command outcomes, measured joint
 targets and JPEGs from the overview and two wrist cameras. It prints one JSON
 result and exits nonzero if a check fails. Linux uses headless EGL by default.
 
+## Crate scene
+
+Use `--scene table` for the default arms-only scene. Use `--scene crate` for
+the measured table layout with a crate, three seeded blocks, the external
+`sim_scene` camera and the two wrist cameras. Positions come from measurements in
+[`crate_scene/layout.toml`](crate_scene/layout.toml). Add `--seed N` to repeat a
+block reset. See the [crate scene guide](crate_scene/README.md).
+
 ## Run a candidate
 
 From any initialized experiment checkout, pass a command after `--`. This
@@ -37,7 +46,8 @@ The launcher starts a fresh world with its own plant sockets and loopback
 station and camera ports. It waits for feedback from both arms before starting
 the candidate and stops the services when the candidate exits. The candidate
 inherits `HEBBIAN_STATION_URL` and `HEBBIAN_MEDIA_SERVER` for the station SDK and
-CLI, and `RUA_RUN_DIR` for outputs. Station logs, simulator logs and controller
+CLI, `RUA_SCENE` for the selected station profile, and `RUA_RUN_DIR` for
+outputs. Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
 Two sandbox runs can be active across linked Git worktrees. Further launches
 wait for a slot before starting a station.
@@ -76,13 +86,17 @@ with Fast and uses the CLI's saved sign-in.
 ```sh
 uv run --project examples/mujoco_sim --locked --extra agent \
   python hackathon/run_sim.py --intent 'Describe the scene and both arms.'
+uv run --project examples/mujoco_sim --locked --extra agent \
+  python hackathon/run_sim.py --scene crate --seed 7 \
+  --intent 'Describe the crate, blocks and both arms.'
 ```
 
 The agent tools read station state, capture the overview image and propose
 the fixed readiness skill. Intent runs are observation-only by default.
 Pass `--allow-readiness-motion` with an explicit readiness request to let the
-host run the same coordinated move as the smoke check. The fixture contains
-the arms and table. Object skills will be built against the delivered scene.
+host run the same coordinated move as the smoke check in either scene. In the
+crate scene, the observation includes the configured object names and the
+external camera frame. Picking and stacking skills will build on this scene.
 
 ```sh
 uv run --project examples/mujoco_sim --locked --extra agent \
@@ -119,9 +133,9 @@ See the [approach experiment](experiments/approach/README.md) and
 [cancellation recovery experiment](experiments/recovery/README.md) for
 paired MuJoCo replays.
 
-## Connect the LeRobot environment
+## Connect another LeRobot environment
 
-Once the environment arrives, map its two arm names, joint order and base
+For another simulator backend, map its two arm names, joint order and base
 frames to one Rua simulator profile. Its adapter needs a plant connection per
 arm in the same world. Read both sets of targets before stepping physics, then
 return both sets of feedback from that step. See the
