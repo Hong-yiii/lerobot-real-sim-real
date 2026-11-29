@@ -75,7 +75,15 @@ def test_the_watchdog_stops_once_after_two_seconds_of_silence() -> None:
     assert not watchdog.should_stop(now=13.0)
 
 
-@given(st.lists(st.floats(min_value=0.0, max_value=5.0), min_size=1, max_size=30))
+# WHY: A gap equal to the timeout is a float tie that step-wise checking cannot
+# place on either side, so gaps within 10 ms of it are left out.
+@given(
+    st.lists(
+        st.floats(min_value=0.0, max_value=5.0).filter(lambda gap: abs(gap - TIMEOUT) > 0.01),
+        min_size=1,
+        max_size=30,
+    )
+)
 def test_the_watchdog_stops_exactly_once_per_silence_longer_than_the_timeout(
     gaps: list[float],
 ) -> None:
@@ -96,3 +104,23 @@ def test_the_watchdog_stops_exactly_once_per_silence_longer_than_the_timeout(
         watchdog.heard(now)
     expected = sum(1 for gap in gaps if gap > TIMEOUT)
     assert stops == expected
+
+
+def test_a_band_that_connects_and_stays_silent_stops_the_arms_once() -> None:
+    watchdog = HeartbeatWatchdog(TIMEOUT)
+    watchdog.connected(now=50.0)
+
+    assert not watchdog.should_stop(now=51.9)
+    assert watchdog.should_stop(now=52.1)
+    assert not watchdog.should_stop(now=60.0)
+
+
+def test_heartbeats_every_half_second_after_connecting_never_stop_the_arms() -> None:
+    watchdog = HeartbeatWatchdog(TIMEOUT)
+    watchdog.connected(now=0.0)
+    stops = 0
+    for tick in range(1, 41):
+        now = tick * 0.5
+        stops += watchdog.should_stop(now - 0.01)
+        watchdog.heard(now)
+    assert stops == 0

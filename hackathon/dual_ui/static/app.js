@@ -60,7 +60,7 @@ function cameraLoop(img, url, onFrame) {
 async function setupAgentSettings(config) {
   const effort = $("#effort");
   const options = element("div", { class: "options" });
-  const savedEffort = store.get("effort", "high");
+  const savedEffort = store.get("effort", "medium");
   for (const level of config.reasoning_efforts) {
     const input = element("input", { type: "radio", name: "effort", value: level });
     input.checked = level === savedEffort;
@@ -99,7 +99,7 @@ function agentSettings() {
   return {
     provider: $("#provider").value,
     model: $("#model").value,
-    reasoningEffort: $('#effort input:checked')?.value ?? "high",
+    reasoningEffort: $("#effort input:checked")?.value ?? "medium",
     inferenceMode: $("#inference-mode").value,
   };
 }
@@ -443,18 +443,24 @@ function renderBand(status) {
   const fill = $("#heartbeat-fill");
   const pill = $("#band-pill");
   if (silence == null) {
-    $("#heartbeat-age").textContent = "never heard";
+    $("#heartbeat-age").textContent = "never connected";
     fill.style.width = "0";
     pill.dataset.state = "waiting";
     $("#band-pill-text").textContent = "Band: waiting";
     return;
   }
-  $("#heartbeat-age").textContent = `${silence.toFixed(1)} s ago`;
+  $("#heartbeat-age").textContent = status.last_heartbeat == null
+    ? `connected — no heartbeat yet (${silence.toFixed(1)} s)`
+    : `${silence.toFixed(1)} s ago`;
   fill.style.width = `${Math.min(100, (silence / (limit * 1.5)) * 100)}%`;
   fill.className = `meter-fill${silence > limit ? " dead" : silence > limit / 2 ? " late" : ""}`;
   const live = status.connected > 0 && silence <= limit;
   pill.dataset.state = live ? "live" : "silent";
-  $("#band-pill-text").textContent = live ? `Band: live (${status.connected})` : "Band: silent — arms stopped";
+  $("#band-pill-text").textContent = live
+    ? `Band: live (${status.connected})`
+    : status.connected > 0 && status.last_heartbeat == null
+      ? "Band: connected, no heartbeat — arms stopped"
+      : "Band: silent — arms stopped";
 }
 
 async function pollBand() {
@@ -465,7 +471,7 @@ async function pollBand() {
 }
 
 function setupBand(config) {
-  $("#band-endpoint").textContent = `ws://${config.lan_ip ?? "<mac-ip>"}:${config.band.port}${config.band.path}`;
+  $("#band-endpoint").textContent = (config.lan_ips?.length ? config.lan_ips : ["<mac-ip>"]).map((ip) => `ws://${ip}:${config.band.port}${config.band.path}`).join("  ·  ");
   $("#heartbeat-hint").textContent = `Both arms stop if the band goes silent for over ${config.band.timeout_seconds} s after connecting.`;
   $("#cue-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -476,6 +482,176 @@ function setupBand(config) {
   fallback.checked = store.get("keyboard-fallback") === "1";
   fallback.addEventListener("change", () => store.set("keyboard-fallback", fallback.checked ? "1" : "0"));
   pollBand();
+}
+
+/* ── Detections and decision ───────────────────────── */
+const DETECTION_INTERVAL_MS = 200;
+const DECISION_INTERVAL_MS = 400;
+const LABEL_COLORS = { "wooden block": "#f2c36b", "wooden log": "#e8955a", "red crate": "#ff6b6b" };
+const vision = { detections: null, decision: null, hover: null };
+
+function drawBoxes() {
+  const canvas = $("#scene-boxes");
+  const frame = canvas.parentElement;
+  const ratio = window.devicePixelRatio || 1;
+  const width = frame.clientWidth;
+  const height = frame.clientHeight;
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const snap = vision.detections;
+  if (!snap?.width) return;
+  const scale = Math.min(width / snap.width, height / snap.height);
+  const ox = (width - snap.width * scale) / 2;
+  const oy = (height - snap.height * scale) / 2;
+  const rect = ([x1, y1, x2, y2]) => [ox + x1 * scale, oy + y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale];
+  const session = vision.decision;
+  // WHY: Keyed by choice: every model-drawn option shares detection_id -1.
+  const options = (session?.status !== "cancelled" ? session?.options ?? [] : []).map((o, i) => ({ ...o, number: i + 1 }));
+  const optionDetections = new Set(options.map((o) => o.detection_id));
+  ctx.font = "600 11px ui-monospace, Menlo, monospace";
+  for (const d of snap.detections) {
+    if (optionDetections.has(d.id)) continue;
+    const [x, y, w, h] = rect(d.box);
+    ctx.strokeStyle = LABEL_COLORS[d.label] ?? "#9fb3c8";
+    ctx.globalAlpha = session?.status === "asking" ? 0.35 : 0.9;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+    const text = `${d.label} #${d.id} ${(d.confidence * 100).toFixed(0)}%`;
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(x, y - 15, ctx.measureText(text).width + 8, 15);
+    ctx.fillStyle = LABEL_COLORS[d.label] ?? "#9fb3c8";
+    ctx.fillText(text, x + 4, y - 4);
+  }
+  ctx.globalAlpha = 1;
+  for (const option of options) {
+    // WHY: Options are drawn where they were asked, so a renumbered live box cannot move the highlight.
+    const [x, y, w, h] = rect(option.box);
+    const chosen = session.chosen === option.choice_id;
+    const lit = chosen || vision.hover === option.choice_id;
+    const color = chosen ? "#4ade80" : lit ? "#7dd3fc" : "#60a5fa";
+    ctx.globalAlpha = session.status === "chosen" && !chosen ? 0.35 : 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = chosen ? 4 : lit ? 3.5 : 2.5;
+    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, 22, 22);
+    ctx.fillStyle = "#0b1220";
+    ctx.font = "800 14px ui-monospace, Menlo, monospace";
+    ctx.fillText(String(option.number), x + 7, y + 16);
+    if (chosen) {
+      ctx.font = "700 12px system-ui, sans-serif";
+      const text = `CHOSEN · ${option.label}`;
+      ctx.fillStyle = "rgba(0,0,0,0.7)";
+      ctx.fillRect(x, y + h + 2, ctx.measureText(text).width + 10, 18);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x + 5, y + h + 15);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+async function pollDetections() {
+  try {
+    const response = await fetch("/api/detections");
+    const snap = await response.json();
+    vision.detections = response.ok ? snap : null;
+    $("#detector-status").textContent = response.ok
+      ? `${snap.detections.length} objects · ${snap.fps} fps`
+      : "detector offline";
+  } catch {
+    vision.detections = null;
+    $("#detector-status").textContent = "detector offline";
+  }
+  drawBoxes();
+  setTimeout(pollDetections, DETECTION_INTERVAL_MS);
+}
+
+function chooserLabel(chosenBy) {
+  if (!chosenBy) return "";
+  if (chosenBy.source === "keyboard") return "Chosen by keyboard";
+  const confidence = chosenBy.confidence != null ? `, ${Math.round(chosenBy.confidence * 100)}%` : "";
+  return `Chosen by BCI (gaze${confidence})`;
+}
+
+function renderDecision() {
+  const session = vision.decision;
+  const card = $(".decision");
+  card.dataset.status = session?.status ?? "idle";
+  $("#decision-status").textContent = !session ? "idle" : session.status === "asking" ? "waiting for BCI…" : session.status;
+  $("#decision-question").textContent = session?.question ?? "";
+  const list = $("#decision-options");
+  if (list.dataset.session !== session?.id) {
+    list.dataset.session = session?.id ?? "";
+    list.replaceChildren(...(session?.options ?? []).map((option, index) => {
+      const item = element("li", { "data-choice": option.choice_id },
+        element("span", { class: "num", text: String(index + 1) }),
+        element("span", { class: "label", text: option.label }),
+        element("span", { class: "reason", text: option.reason || `box #${option.detection_id}` }));
+      item.addEventListener("mouseenter", () => { vision.hover = option.choice_id; drawBoxes(); });
+      item.addEventListener("mouseleave", () => { vision.hover = null; drawBoxes(); });
+      return item;
+    }));
+  }
+  for (const item of list.children) {
+    item.classList.toggle("chosen", session?.chosen === item.dataset.choice);
+    item.classList.toggle("dimmed", session?.status === "chosen" && session.chosen !== item.dataset.choice);
+  }
+  const result = $("#decision-result");
+  result.className = "decision-result";
+  if (session?.status === "chosen") {
+    const option = session.options.find((o) => o.choice_id === session.chosen);
+    result.textContent = `${chooserLabel(session.chosen_by)} → ${option?.label ?? session.chosen}`;
+  } else if (!result.dataset.error) {
+    result.textContent = "";
+  }
+}
+
+async function pollDecision() {
+  try {
+    vision.decision = await (await fetch("/api/decision")).json();
+  } catch { /* WHY: the next poll retries. */ }
+  renderDecision();
+  drawBoxes();
+  setTimeout(pollDecision, DECISION_INTERVAL_MS);
+}
+
+function setupDecision() {
+  $("#decision-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("#decision-ask");
+    const result = $("#decision-result");
+    button.disabled = true;
+    button.textContent = "Asking…";
+    delete result.dataset.error;
+    result.textContent = "";
+    const answer = await post("/api/decision/ask", { instruction: $("#decision-instruction").value.trim() });
+    button.disabled = false;
+    button.textContent = "Ask";
+    if (!answer.ok) {
+      result.dataset.error = "1";
+      result.className = "decision-result bad";
+      result.textContent = answer.payload?.detail ?? "The agent could not ask.";
+      return;
+    }
+    vision.decision = answer.payload;
+    renderDecision();
+    drawBoxes();
+  });
+  window.addEventListener("resize", drawBoxes);
+  pollDetections();
+  pollDecision();
+}
+
+function chooseByKeyboard(number) {
+  const option = vision.decision?.status === "asking" ? vision.decision.options[number - 1] : null;
+  if (!option) return false;
+  post("/api/band/simulate", { type: "gaze", choice_id: option.choice_id, confidence: 1 });
+  return true;
 }
 
 /* ── Keyboard ───────────────────────────────────────── */
@@ -495,6 +671,10 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (!$("#keyboard-fallback").checked || typing(event.target) || event.metaKey || event.ctrlKey) return;
+  if (/^[1-6]$/.test(event.key) && chooseByKeyboard(Number(event.key))) {
+    event.preventDefault();
+    return;
+  }
   const tilt = TILT_KEYS[event.key];
   const signal = tilt ? ["tilt", tilt] : SIGNAL_KEYS[event.key.toLowerCase()];
   if (!signal) return;
@@ -513,3 +693,4 @@ setInterval(() => { sceneAge.textContent = lastScene ? `live · ${clock(lastScen
 await setupAgentSettings(config);
 for (const [name, info] of Object.entries(config.arms)) ARMS.push(createArm(name, info));
 setupBand(config);
+setupDecision();
