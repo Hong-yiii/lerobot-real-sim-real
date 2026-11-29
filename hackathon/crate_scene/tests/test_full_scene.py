@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -63,7 +64,12 @@ def test_nothing_touches_the_arms_and_nothing_moves_while_settling(seed, tmp_pat
 
 def test_crate_on_top_of_an_arm_is_refused_with_advice(tmp_path):
     right = LAYOUT.arms["right"]
-    crate = dataclasses.replace(LAYOUT.crate, x=right.x + 0.12, y=right.y)
+    # 12 cm in front of the right arm, where its resting gripper is.
+    crate = dataclasses.replace(
+        LAYOUT.crate,
+        x=right.x + 0.12 * math.cos(right.yaw_radians),
+        y=right.y + 0.12 * math.sin(right.yaw_radians),
+    )
 
     with pytest.raises(CrateTooCloseToArm, match="layout.toml"):
         build(dataclasses.replace(LAYOUT, crate=crate), 0, tmp_path)

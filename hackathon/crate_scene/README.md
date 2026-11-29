@@ -22,14 +22,29 @@ the crate centre and the camera, measured on the real table, plus sizes. Each ru
 solves positions from them, writes the station profile into the run directory and
 logs how far each solved distance is from the measurement (all within 2.4 cm now).
 
-World frame: tabletop at z = 0, origin midway between the arm bases, +x towards
-the crate, +y towards the left arm. Seen from behind the arms, **left** is the
-red/orange arm and **right** is the white arm with the black base.
+The table matches the confirmed sketch (top view):
 
-Values marked `ESTIMATE` were not measured: crate size, block sizes, table edges,
-camera field of view and aim, and arm yaw. Arm yaw defaults to straight ahead.
-Turning the arms to face the crate centre puts the left gripper's resting pose
-3.5 cm inside the crate, so that can't be how the real arms are mounted.
+```text
+ +y  ┌──────────────────────────────┐
+  ▲  │                  RIGHT arm ● │   right arm: white, black base, on the far edge,
+  │  │                       ↓      │              facing into the table
+  │  │      ┌────────┐              │
+  │  │      │ crate  │              │   crate: 25 x 15 x 10 cm
+  │  │      └────────┘              │
+  │  │  ● CAMERA           ← ● LEFT │   left arm: red/orange, on the right-hand edge
+  │  └──────────────────────────────┘   camera: bottom-left corner, 45 cm up
+  (0,0) ─────────────────────────▶ +x
+```
+
+World frame: tabletop at z = 0, origin at the table corner by the camera, +x along
+the camera's edge, +y towards the right arm's edge. The six measured distances fix
+the triangle (all within 2.4 cm). The sketch fixes how it sits on the table: the
+camera-to-right-arm line is 47 degrees from the camera's edge, and the table edges
+are 5 cm outside the arm bases and the camera.
+
+Values marked `ESTIMATE` were not measured: that angle and margin, the crate wall
+and mass, block sizes, and the camera's field of view and aim. Each arm faces
+straight into the table from its edge unless `yaw_degrees` is set.
 
 ## Cameras
 

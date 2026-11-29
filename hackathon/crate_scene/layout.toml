@@ -1,12 +1,11 @@
 # The real table, measured with a phone (AR measure) on 2026-11-29.
 # Edit these numbers and restart: arm poses, crate and camera are recomputed.
 #
-# Points:
-#   left_arm  = the rear arm (red/orange), base centre
-#   right_arm = the front arm (white, black base), base centre
+# Points (see the table sketch in README.md):
+#   right_arm = the white arm with the black base, on the table's far edge
+#   left_arm  = the red/orange arm, on the table's right-hand edge
 #   crate     = centre of the crate
-#   camera    = the fixed scene camera
-# "Left" and "right" are as seen standing behind the arms, facing the crate.
+#   camera    = the external camera, in the bottom-left corner
 # Distances are treated as horizontal, along the tabletop. All six pairs are required.
 
 [[distances]]
@@ -34,36 +33,32 @@ between = ["right_arm", "camera"]
 cm = 75
 
 [table]
-# Where the table's edges are, from the top-view photo. All ESTIMATES: measure them.
-behind_arms_cm = 10     # from the arm bases back to the rear edge
-beside_arms_cm = 15     # from each arm base out to its side edge
-beyond_camera_cm = 20   # from the camera to the front edge
+# From the table sketch (2026-11-29): the right arm sits on the far edge, the left arm
+# on the right-hand edge and the camera in the opposite (bottom-left) corner.
+camera_to_right_arm_degrees = 47  # ESTIMATE from the sketch: that line against the camera's edge
+edge_margin_cm = 5                # ESTIMATE: how far inside the edges the bases and camera sit
 
 [crate]
-length_cm = 40        # long side; ESTIMATE from photo
-width_cm = 35         # ESTIMATE
-height_cm = 15        # ESTIMATE
-wall_cm = 0.8         # ESTIMATE
-mass_kg = 0.5         # ESTIMATE
-# 0 = long side faces the arms. Rotate if the real crate sits differently.
+length_cm = 25        # user, 2026-11-29: 10 x 15 x 25 cm
+width_cm = 15
+height_cm = 10
+wall_cm = 0.5         # ESTIMATE
+mass_kg = 0.2         # ESTIMATE
+# 0 = long side along the camera's table edge, as in the sketch.
 yaw_degrees = 0
 
 [camera]
 height_cm = 45              # lens height above the table (user, 2026-11-29: "about 45 cm")
 field_of_view_degrees = 60  # ESTIMATE: vertical field of view
-# "workspace" = midway between the arm bases and the crate, on the tabletop;
+# "workspace" = midway between the arms' midpoint and the crate, on the tabletop;
 # "crate" = the crate centre. ESTIMATE: aim the real camera and match it here.
 look_at = "workspace"
 
-# Direction each arm faces: 0 = straight ahead (+x, from the arms towards the crate);
-# positive turns left. ESTIMATE: both straight ahead. Turning both arms to face the
-# crate centre puts the left gripper's resting pose 3.5 cm inside the crate, so the
-# real arms cannot be mounted that way with these measurements.
+# Each arm faces straight into the table from its edge unless yaw_degrees is set
+# (0 = +x along the camera's edge; positive turns anticlockwise seen from above).
 [arms.left]
-yaw_degrees = 0
 
 [arms.right]
-yaw_degrees = 0
 
 [blocks]
 # A block's centre is placed within this distance of at least one arm base.

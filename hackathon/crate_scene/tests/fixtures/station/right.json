@@ -38,11 +38,11 @@
  "tool_link": "gripper_frame_link",
  "base_pose": {
   "position_meters": [
-   -0.03409118585137895,
-   -0.27523544713763864,
+   0.5524792476870266,
+   0.58884302265631,
    0.0
   ],
-  "yaw_radians": 0.0
+  "yaw_radians": -1.5707963267948966
  },
  "policy": null,
  "gripper": {

@@ -40,11 +40,18 @@ def test_untouched_blocks_are_not_in_the_crate(tmp_path):
 def test_blocks_dropped_into_the_crate_count(tmp_path):
     model, data, blocks = settled_scene(tmp_path)
     crate = LAYOUT.crate
+    # Spread along the crate's long side (x), lying flat and straight.
     dropped = [
         block.__class__(
-            **{**block.__dict__, "x": crate.x, "y": crate.y + offset, "z": 0.08}
+            **{
+                **block.__dict__,
+                "x": crate.x + offset,
+                "y": crate.y,
+                "z": 0.06,
+                "yaw_radians": 0.0,
+            }
         )
-        for block, offset in zip(blocks, (-0.1, 0.0, 0.1), strict=True)
+        for block, offset in zip(blocks, (-0.085, 0.085, 0.0), strict=True)
     ]
     move_blocks(model, data, dropped)
     step(model, data)
