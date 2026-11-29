@@ -225,6 +225,33 @@ retains its base yaw, crate, camera and table. The unshifted fixture is the
 default. `--stage-xy`, `--stage-yaw`, `--reach`, `--receiver-reach` and
 `--offset` steer the rendezvous and the two grasps.
 
+### Compare adaptive airpass tools
+
+The adaptive candidate reads the bar’s observed pose and previews a near-center
+pick for the right arm. It uses the held bar pose to search for a rendezvous
+both arms can reach and checks the approach with Rua’s grouped-motion guard.
+The receiver must establish a separate two-sided pinch above the table before
+the right arm opens. A verified carry proceeds to a measured crate placement.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate_airpass.py \
+  --seed 4 --output runs/adaptive-airpass-seed4
+```
+
+The evaluation uses a 7 cm inward shift and compares four variants at one
+spawn. Omit `--seed` to draw a fresh spawn for the comparison. The output
+includes `index.html`, four rollout recordings and a JSON record for each trial.
+
+| Variant | Receiver approach |
+| --- | --- |
+| `fixed-down` | Vertical approach to the target predicted by the rendezvous planner |
+| `tracked-down` | Vertical approach recalculated from the measured bar pose |
+| `tracked-tilt` | Approach angle from Rua’s IK, with the target updated from the measured pose |
+| `model-trim` | GPT-6.2 Sol reviews the available camera frames and chooses from bounded, reach-checked corrections |
+
+The model variant uses Codex sign-in. The host checks clearance before moving
+and records a refused approach as a trial outcome.
+
 ### Compare four recorded runs
 
 An evaluation with `--jobs 4` records the external camera, both wrist cameras

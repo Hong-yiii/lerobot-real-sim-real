@@ -18,6 +18,7 @@ from hebbian_rua.client.contract.station_api import (
     GraspOrientation,
     PreviewRefused,
     ProjectedPose,
+    QuaternionOrientation,
 )
 from hebbian_rua.client.station_client import Lease, StationClient
 from hebbian_rua.client.station_types import CommandResult
@@ -76,10 +77,12 @@ class CrateTransfer:
         block: Block,
         *,
         spec: Transfer | None = None,
+        required_seed: int | None = SEED,
     ) -> None:
         self.state_file = state_file
         self.events = events
         self.block = block
+        self.required_seed = required_seed
         self.spec = spec or TRANSFERS[block]
         self.observer = station.arm(self.spec.arm)
         self.arm = lease.arm(self.spec.arm)
@@ -113,8 +116,10 @@ class CrateTransfer:
 
     def sample(self) -> dict:
         sample = json.loads(self.state_file.read_text())
-        if sample["seed"] != SEED:
-            raise RuntimeError(f"Pick and place requires crate seed {SEED}")
+        if self.required_seed is not None and sample["seed"] != self.required_seed:
+            raise RuntimeError(
+                f"Pick and place requires crate seed {self.required_seed}"
+            )
         if sample["inter_arm_contact_steps"]:
             raise RuntimeError("MuJoCo reported contact between the arms")
         return sample
@@ -137,7 +142,10 @@ class CrateTransfer:
             )
 
     async def project(
-        self, step: str, position: list[float], orientation: GraspOrientation | None
+        self,
+        step: str,
+        position: list[float],
+        orientation: GraspOrientation | QuaternionOrientation | None,
     ) -> ProjectedPose:
         preview = await self.observer.preview_pose(position, orientation)
         if isinstance(preview, PreviewRefused):
@@ -163,7 +171,7 @@ class CrateTransfer:
         self,
         step: str,
         position: list[float],
-        orientation: GraspOrientation | None = None,
+        orientation: GraspOrientation | QuaternionOrientation | None = None,
         *,
         speed: float = 0.45,
     ) -> None:
