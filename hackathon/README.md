@@ -70,7 +70,11 @@ station and camera ports. It waits for feedback from both arms before starting
 the candidate and stops the services when the candidate exits. The candidate
 inherits `HEBBIAN_STATION_URL` and `HEBBIAN_MEDIA_SERVER` for the station SDK and
 CLI, `RUA_SCENE` for the selected station profile, and `RUA_RUN_DIR` for
-outputs. Station logs, simulator logs and controller
+outputs. A crate candidate launched with `--expose-crate-poses` also receives
+`RUA_SCENE_STATE`, a live MuJoCo pose snapshot of the blocks and crate with
+the seed, simulation time and inter-arm contact count. The normal evaluator
+runs candidates without this snapshot.
+Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
 Two sandbox runs can be active across linked Git worktrees. Further launches
 wait for a slot before starting a station.
@@ -114,12 +118,10 @@ uv run --project examples/mujoco_sim --locked --extra agent \
   --intent 'Describe the crate, blocks and both arms.'
 ```
 
-The agent tools read station state, capture the overview image and propose
-the fixed readiness skill. Intent runs are observation-only by default.
+The agent observation includes station state and labeled images from the external
+camera and both wrist cameras. Intent runs are observation-only by default.
 Pass `--allow-readiness-motion` with an explicit readiness request to let the
-host run the same coordinated move as the smoke check in either scene. In the
-crate scene, the observation includes the configured object names and the
-external camera frame. Picking and stacking skills will build on this scene.
+host run the same coordinated move as the smoke check in either scene.
 
 ```sh
 uv run --project examples/mujoco_sim --locked --extra agent \
@@ -130,6 +132,37 @@ uv run --project examples/mujoco_sim --locked --extra agent \
 Read the measured outcome in `execution` in the terminal output or in
 `agent-result.json` in the run directory. That directory also contains the
 agent event stream and tool-call log.
+
+### Put the blocks in the crate
+
+```sh
+uv run --project examples/mujoco_sim --locked --extra agent \
+  python hackathon/run_sim.py --scene crate --seed 7 --allow-pick-place \
+  --intent 'Use both arms to put all three blocks in the crate.'
+```
+
+`request_pick` and `request_place` queue a pair for each block. The host runs
+the queued moves under a single Rua lease after the agent turn. On seed 7 the
+right arm stages `cube_b` on the table in the arms' shared reach. The left arm
+picks it up after the right arm clears the handoff area and puts it in the
+crate. The right arm places `cube_a` and `bar`. The arms enter the crate one
+at a time, with separate release zones for all three blocks.
+
+Enabling pick and place gives the host executor MuJoCo object poses to target each
+grasp and verify the lift and rim clearance. The agent receives the camera images
+and station observations. After the final placement, the host checks that all
+requested placements are settled together on the crate floor with every block
+fully inside. It rejects runs with measured inter-arm contact. The run saves
+`skill-events.jsonl` and the crate simulator writes its own `scene_outcome.json`.
+
+Run the same skills without the agent to replay the scripted baseline.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 7 --expose-crate-poses -- python hackathon/pick_place.py --all
+```
+
+Omit `--all` for the single-block `cube_a` baseline.
 
 ## Replay the timing experiment
 

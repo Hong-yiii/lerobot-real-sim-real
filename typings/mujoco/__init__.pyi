@@ -100,8 +100,14 @@ class _PoseView:
     xpos: np.ndarray
     xmat: np.ndarray
 
+class _Contact:
+    geom1: int
+    geom2: int
+
 class MjData:
     time: float
+    contact: Sequence[_Contact]
+    ncon: int
     geom_xmat: np.ndarray
     geom_xpos: np.ndarray
     site_xpos: np.ndarray

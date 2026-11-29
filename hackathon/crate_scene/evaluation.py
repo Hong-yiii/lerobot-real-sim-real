@@ -75,6 +75,10 @@ class OutcomeRecorder:
         self._contact_steps = 0
         self._written_at = float("-inf")
 
+    @property
+    def contact_steps(self) -> int:
+        return self._contact_steps
+
     def after_step(self) -> None:
         self._steps += 1
         if arms_touching(self._model, self._data, self._arms):

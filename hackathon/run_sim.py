@@ -36,9 +36,17 @@ class Scene:
     profile_name: str
     profile: Path
     simulator: list[str]
+    state_file: Path | None = None
 
 
-def prepare_scene(name: str, work: Path, logs: Path, seed: int | None) -> Scene:
+def prepare_scene(
+    name: str,
+    work: Path,
+    logs: Path,
+    seed: int | None,
+    *,
+    expose_crate_poses: bool = False,
+) -> Scene:
     if name == "table":
         return Scene(
             TABLE_PROFILE,
@@ -57,6 +65,8 @@ def prepare_scene(name: str, work: Path, logs: Path, seed: int | None) -> Scene:
             check=True,
         )
     seed_arguments = [] if seed is None else ["--seed", str(seed)]
+    state_file = work / "scene-state.json" if expose_crate_poses else None
+    state_arguments = ["--state-path", str(state_file)] if state_file else []
     # CONSTRAINT: -P keeps the checkout's hebbian_rua source off the import path.
     return Scene(
         CRATE_PROFILE,
@@ -69,7 +79,9 @@ def prepare_scene(name: str, work: Path, logs: Path, seed: int | None) -> Scene:
             "--outcome-path",
             str(logs / SCENE_OUTCOME_FILE),
             *seed_arguments,
+            *state_arguments,
         ],
+        state_file,
     )
 
 
@@ -249,6 +261,16 @@ def run_sim(
             "RUA_RUN_DIR": str(logs),
             "RUA_SCENE": scene.profile_name,
         }
+        candidate_env.pop("RUA_SCENE_STATE", None)
+        state_file = scene.state_file
+        if state_file is not None:
+            wait_for(
+                lambda: state_file if state_file.is_file() else None,
+                deadline,
+                services,
+                "crate object state",
+            )
+            candidate_env["RUA_SCENE_STATE"] = str(state_file)
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
         )
@@ -320,10 +342,21 @@ def main() -> int:
         "--seed", type=int, help="Block placement seed for the crate scene"
     )
     parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
-    parser.add_argument(
+    skills = parser.add_mutually_exclusive_group()
+    skills.add_argument(
         "--allow-readiness-motion",
         action="store_true",
         help="Allow the agent to request the fixed simulated readiness move",
+    )
+    skills.add_argument(
+        "--allow-pick-place",
+        action="store_true",
+        help="Allow the agent to request the calibrated seed-7 crate transfer",
+    )
+    parser.add_argument(
+        "--expose-crate-poses",
+        action="store_true",
+        help="Give a scripted simulator candidate access to live object poses",
     )
     parser.add_argument(
         "--candidate-timeout",
@@ -342,6 +375,10 @@ def main() -> int:
         parser.error("--startup-timeout must be positive")
     if not STATION_BINARY.is_file():
         parser.error("Run hackathon/setup.sh and launch with the MuJoCo uv project")
+    if args.allow_pick_place and (args.scene, args.seed) != ("crate", 7):
+        parser.error("--allow-pick-place requires --scene crate --seed 7")
+    if args.expose_crate_poses and args.scene != "crate":
+        parser.error("--expose-crate-poses requires --scene crate")
     candidate = args.candidate
     if candidate[:1] == ["--"]:
         candidate = candidate[1:]
@@ -355,9 +392,11 @@ def main() -> int:
         candidate = [sys.executable, str(ROOT / "hackathon/run_agent.py")]
         if args.allow_readiness_motion:
             candidate.append("--allow-readiness-motion")
+        if args.allow_pick_place:
+            candidate.append("--allow-pick-place")
         candidate.extend(["--", args.intent])
-    elif args.allow_readiness_motion:
-        parser.error("--allow-readiness-motion requires --intent")
+    elif args.allow_readiness_motion or args.allow_pick_place:
+        parser.error("--allow-readiness-motion and --allow-pick-place require --intent")
     elif not candidate:
         candidate = [sys.executable, str(ROOT / "hackathon/smoke.py")]
 
@@ -372,6 +411,7 @@ def main() -> int:
                 args.seed,
                 args.candidate_timeout,
                 args.result_path,
+                expose_crate_poses=args.expose_crate_poses or args.allow_pick_place,
             )
     except KeyboardInterrupt:
         return 130
@@ -387,13 +427,17 @@ def run_in_workspace(
     seed: int | None,
     candidate_timeout: float | None,
     result_path: Path | None,
+    *,
+    expose_crate_poses: bool = False,
 ) -> int:
     with tempfile.TemporaryDirectory(prefix="rua-", dir="/tmp") as directory:
         work = Path(directory)
         logs = ROOT / "runs/mujoco" / work.name
         logs.mkdir(parents=True)
         try:
-            scene = prepare_scene(name, work, logs, seed)
+            scene = prepare_scene(
+                name, work, logs, seed, expose_crate_poses=expose_crate_poses
+            )
             run = run_sim(
                 candidate, startup_timeout, work, logs, scene, candidate_timeout
             )

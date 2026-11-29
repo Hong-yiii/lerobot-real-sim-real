@@ -1,4 +1,5 @@
 import io
+import json
 import secrets
 import signal
 import sys
@@ -37,9 +38,12 @@ def main(
     layout: Path = DEFAULT_LAYOUT,
     seed: int | None = None,
     outcome_path: Path | None = None,
+    state_path: Path | None = None,
 ) -> None:
     # WHY: The harness stops the simulator with SIGTERM; unwind so the outcome is written.
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+    if state_path is not None and outcome_path is None:
+        raise ValueError("A live pose snapshot requires an outcome recorder")
     configs = load_station_arms(socket_directory)
     layout_file = load_layout_file(layout)
     solved = solve_layout(layout_file)
@@ -79,10 +83,33 @@ def main(
         )
     )
 
+    names = ["crate", *(block.name for block in blocks)]
+    bodies = {name: data.body(name) for name in names}
+    next_sample = 0.0
+
     def after_step() -> None:
-        cameras.serve_pending()
+        nonlocal next_sample
         if recorder is not None:
             recorder.after_step()
+            if state_path is not None and data.time >= next_sample:
+                sample = {
+                    "seed": seed,
+                    "time_s": data.time,
+                    "inter_arm_contact_steps": recorder.contact_steps,
+                    "bodies": {
+                        name: {
+                            "position_m": body.xpos.tolist(),
+                            "rotation": body.xmat.tolist(),
+                        }
+                        for name, body in bodies.items()
+                    },
+                }
+                # WHY: The candidate reads concurrently with the physics loop.
+                pending = state_path.with_suffix(".tmp")
+                pending.write_text(json.dumps(sample))
+                pending.replace(state_path)
+                next_sample = data.time + 0.05
+        cameras.serve_pending()
 
     def render(camera: str) -> bytes:
         renderer.update_scene(data, camera=camera_views[camera])
