@@ -207,7 +207,8 @@ button.chip.on { background: var(--text); color: var(--bg); border-color: var(--
 .feed .k-cue { color: var(--info); }
 .feed .k-connected { color: var(--ok); }
 .feed .k-disconnected { color: var(--busy); }
-.feed .k-keyboard { color: var(--muted); }
+.bci-live { font: 12px var(--mono); color: var(--muted); margin: 4px 0 0; }
+.bci-live.fresh { color: var(--text); }
 
 .bci-actions { display: grid; gap: 8px; }
 .cue { display: flex; gap: 8px; align-items: flex-end; }

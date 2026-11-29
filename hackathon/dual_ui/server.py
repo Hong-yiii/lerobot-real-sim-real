@@ -26,6 +26,7 @@ from urllib.request import urlopen
 from band import Heartbeat, HeartbeatWatchdog, Signal, cue, parse_band_message
 from decision import DecisionBoard, DecisionError, ask, new_session
 from interlock import Current, motion_refusal, start_refusal
+from scene_supervisor import supervise
 from stations import ArmLink, fetch, stop_every
 from telemetry import arm_reading
 from websockets.asyncio.server import ServerConnection, serve
@@ -93,8 +94,9 @@ LINKS = {
 # another's format. ffmpeg reads the webcam fine, so the console captures it.
 # TODO: Give the scene camera back to the white station once RUA's capture handles it.
 SCENE_DEVICE = "C922 Pro Stream Webcam"
+SCENE_STALE_AFTER_S = 3.0
 SCENE_FRAME = Path(tempfile.gettempdir()) / "dual-ui-scene.jpg"
-SCENE_FRAMES_PER_SECOND = 8
+SCENE_FRAMES_PER_SECOND = 15
 
 DETECTOR = "http://127.0.0.1:8802"
 DEFAULT_INSTRUCTION = "Which object should the arm pick up next?"
@@ -125,9 +127,10 @@ class BandHub:
                 (self.sequence, {"seq": self.sequence, "at": time.time(), **entry})
             )
 
-    def receive(self, raw: str | bytes, source: str) -> None:
-        if source == "band":
-            self.watchdog.heard(time.monotonic())
+    def receive(self, raw: str | bytes) -> None:
+        # INVARIANT: The only way a signal enters the console: a real band message.
+        source = "band"
+        self.watchdog.heard(time.monotonic())
         try:
             message = parse_band_message(raw)
         except ValueError as error:
@@ -191,9 +194,13 @@ async def band_connection(connection: ServerConnection) -> None:
     BAND.clients.add(connection)
     BAND.watchdog.connected(time.monotonic())
     BAND.record({"kind": "connected", "source": "band", "peer": peer})
+    # WHY: A band that (re)connects mid-question still gets every open cue, so it can answer.
+    for choice_id in DECISIONS.waiting_choices():
+        await connection.send(cue(choice_id))
+        BAND.record({"kind": "cue", "source": "console", "message": {"type": "cue", "choice_id": choice_id, "resent_to": peer}})
     try:
         async for raw in connection:
-            BAND.receive(raw, "band")
+            BAND.receive(raw)
     except ConnectionClosed:
         pass
     finally:
@@ -226,7 +233,7 @@ def watch_band() -> None:
         time.sleep(WATCHDOG_INTERVAL_SECONDS)
 
 
-def start_scene_capture() -> None:
+def start_scene_capture() -> subprocess.Popen[bytes]:
     capture = subprocess.Popen(
         [
             "ffmpeg",
@@ -253,6 +260,7 @@ def start_scene_capture() -> None:
         stdin=subprocess.DEVNULL,
     )
     atexit.register(capture.terminate)
+    return capture
 
 
 def lan_addresses() -> list[str]:
@@ -344,9 +352,17 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/detections":
             reply = fetch(f"{DETECTOR}/detections")
             self.reply(reply.status, reply.body, "application/json")
+        elif url.path == "/api/detections/frame":
+            reply = fetch(f"{DETECTOR}/frame?{url.query}")
+            self.reply(reply.status, reply.body, reply.content_type or "image/jpeg")
         elif url.path == "/api/decision":
             session = DECISIONS.session
-            self.reply_json(HTTPStatus.OK, session.to_json() if session else None)
+            if session is not None:
+                self.reply_json(HTTPStatus.OK, session.to_json())
+            elif DECISIONS.thinking is not None:
+                self.reply_json(HTTPStatus.OK, {"status": "thinking", "instruction": DECISIONS.thinking})
+            else:
+                self.reply_json(HTTPStatus.OK, None)
         elif url.path == "/api/band":
             after = int(parse_qs(url.query).get("after", ["0"])[0])
             self.reply_json(HTTPStatus.OK, BAND.status(after))
@@ -380,18 +396,20 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif parts == ["api", "decision", "ask"]:
             self.decide(str(body.get("instruction") or DEFAULT_INSTRUCTION))
-        elif parts == ["api", "band", "simulate"]:
-            BAND.receive(
-                json.dumps({**body, "source": "keyboard", "timestamp": time.time()}),
-                "keyboard",
-            )
-            self.reply_json(HTTPStatus.OK, {})
         elif len(parts) == 4 and parts[:2] == ["api", "arm"] and parts[2] in ARMS:
             self.arm_action(parts[2], parts[3], body)
         else:
             self.reply_json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
 
     def decide(self, instruction: str) -> None:
+        DECISIONS.clear(instruction)
+        try:
+            self.ask_model(instruction)
+        finally:
+            if DECISIONS.session is None:
+                DECISIONS.fail()
+
+    def ask_model(self, instruction: str) -> None:
         key = self.headers.get("X-Model-Api-Key") or SERVER_MODEL_KEY
         if not key:
             self.reply_json(HTTPStatus.CONFLICT, {"detail": "No OpenAI key: start the console with OPENAI_API_KEY."})
@@ -551,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    start_scene_capture()
+    supervise(start_scene_capture, SCENE_FRAME, SCENE_STALE_AFTER_S)
     threading.Thread(target=lambda: asyncio.run(band_server()), daemon=True).start()
     threading.Thread(target=watch_band, daemon=True).start()
     atexit.register(lambda: [link.release_lease() for link in LINKS.values()])

@@ -1,0 +1,23 @@
+{
+  "image": "table-objects.jpg",
+  "prompts": {
+    "wooden block": [
+      108,
+      170,
+      178,
+      254
+    ],
+    "wooden bar": [
+      140,
+      85,
+      276,
+      172
+    ],
+    "red crate": [
+      253,
+      18,
+      690,
+      300
+    ]
+  }
+}

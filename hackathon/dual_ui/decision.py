@@ -245,12 +245,27 @@ def new_session(question: str, options: list[Option], instruction: str) -> Decis
     )
 
 
+def refusal(session: DecisionSession, choice_id: str | None, source: str, confidence: float | None) -> str | None:
+    # INVARIANT: Only a real band gaze that names one of this session's options and
+    # carries a confidence is a choice. Nothing else ever chooses: no default, no
+    # timer, no model pick, no earlier session. The band also sends gazes without a
+    # confidence (e.g. "busy (look)" acknowledgements of a cue); those are not choices.
+    if source != "band":
+        return "not from the BCI band"
+    if choice_id not in {o.choice_id for o in session.options}:
+        return "not an option of this question"
+    if confidence is None or not 0.0 <= confidence <= 1.0:
+        return "no confidence, so not a choice"
+    return None
+
+
 def answer(session: DecisionSession, choice_id: str | None, source: str, confidence: float | None) -> DecisionSession:
-    # INVARIANT: Only an asking session changes, and only to one of its own options.
     if session.status != "asking":
         return session
-    if choice_id not in {o.choice_id for o in session.options}:
-        return replace(session, ignored=(*session.ignored, {"choice_id": choice_id, "source": source}))
+    reason = refusal(session, choice_id, source, confidence)
+    if reason is not None:
+        ignored = {"choice_id": choice_id, "source": source, "confidence": confidence, "reason": reason}
+        return replace(session, ignored=(*session.ignored, ignored))
     return replace(
         session, status="chosen", chosen=choice_id,
         chosen_by={"source": source, "confidence": confidence, "at": time.time()},
@@ -266,9 +281,29 @@ class DecisionBoard:
         self._lock = threading.Lock()
         self.session: DecisionSession | None = None
 
+        self.thinking: str | None = None
+
+    def clear(self, instruction: str) -> None:
+        # WHY: A new Ask wipes the old question at once, so no earlier choice stays on screen.
+        with self._lock:
+            self.session = None
+            self.thinking = instruction
+
+    def fail(self) -> None:
+        with self._lock:
+            self.thinking = None
+
     def start(self, session: DecisionSession) -> None:
         with self._lock:
             self.session = session
+            self.thinking = None
+
+    def waiting_choices(self) -> list[str]:
+        with self._lock:
+            session = self.session
+        if session is None or session.status != "asking":
+            return []
+        return [o.choice_id for o in session.options]
 
     def answer(self, choice_id: str | None, source: str, confidence: float | None) -> None:
         with self._lock:

@@ -1,3 +1,5 @@
+import { bindOptions } from "/static/binding.js";
+
 const FRAME_INTERVAL_MS = 150;
 const STATE_INTERVAL_MS = 400;
 const BAND_INTERVAL_MS = 250;
@@ -6,8 +8,6 @@ const LOG_PREVIEW_CHARS = 180;
 const JOG_SPEED_RADIANS_PER_SECOND = 0.6;
 const DISABLE_CONFIRM_MS = 4000;
 const DEGREES = 180 / Math.PI;
-const TILT_KEYS = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
-const SIGNAL_KEYS = { g: ["gaze", "center"], b: ["double_blink", null], c: ["clench", null] };
 const GLYPHS = { left: "←", right: "→", up: "↑", down: "↓", center: "◉" };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -402,12 +402,24 @@ function followRun(arm, run) {
 
 /* ── BCI band ───────────────────────────────────────── */
 let bandAfter = 0;
+let lastSignal = null;
+
+function renderBciLive() {
+  const line = $("#bci-live");
+  if (!lastSignal) { line.textContent = "BCI: no signal yet"; line.className = "bci-live"; return; }
+  const m = lastSignal.message;
+  const age = Math.max(0, Date.now() / 1000 - lastSignal.at);
+  const confidence = m.confidence != null ? ` ${Math.round(m.confidence * 100)}%` : " (no confidence)";
+  line.textContent = `BCI now: ${[m.type, m.direction, m.choice_id && `choice ${m.choice_id}`].filter(Boolean).join(" · ")}${confidence} · ${age.toFixed(1)} s ago`;
+  line.className = `bci-live${age < 2 ? " fresh" : ""}`;
+}
+setInterval(renderBciLive, 250);
 
 function bandText(entry) {
   if (entry.kind === "signal") {
     const m = entry.message;
     const parts = [m.type, m.direction, m.confidence != null ? `${Math.round(m.confidence * 100)}%` : null, m.choice_id ? `choice ${m.choice_id}` : null];
-    return `${entry.source === "keyboard" ? "⌨ " : ""}${parts.filter(Boolean).join(" · ")}`;
+    return parts.filter(Boolean).join(" · ");
   }
   if (entry.kind === "rejected") return `rejected: ${entry.error}`;
   if (entry.kind === "cue") return `cue sent → ${entry.message.choice_id}`;
@@ -432,9 +444,8 @@ function renderBand(status) {
   const feed = $("#band-feed");
   for (const entry of status.entries) {
     bandAfter = Math.max(bandAfter, entry.seq);
-    const kind = entry.source === "keyboard" && entry.kind === "signal" ? "keyboard" : entry.kind;
-    feed.prepend(element("li", { class: `k-${kind}` }, element("time", { text: clock(entry.at * 1000) }), element("span", { text: bandText(entry) })));
-    if (entry.kind === "signal") showSignal(entry.message);
+    feed.prepend(element("li", { class: `k-${entry.kind}` }, element("time", { text: clock(entry.at * 1000) }), element("span", { text: bandText(entry) })));
+    if (entry.kind === "signal") { showSignal(entry.message); lastSignal = { message: entry.message, at: entry.at }; }
   }
   while (feed.children.length > 120) feed.lastElementChild.remove();
 
@@ -478,17 +489,16 @@ function setupBand(config) {
     const answer = await post("/api/band/cue", { choice_id: $("#cue-choice").value.trim() });
     if (!answer.ok) $("#band-feed").prepend(element("li", { class: "k-rejected" }, element("time", { text: clock() }), element("span", { text: answer.payload?.detail ?? "Cue not sent." })));
   });
-  const fallback = $("#keyboard-fallback");
-  fallback.checked = store.get("keyboard-fallback") === "1";
-  fallback.addEventListener("change", () => store.set("keyboard-fallback", fallback.checked ? "1" : "0"));
   pollBand();
 }
 
 /* ── Detections and decision ───────────────────────── */
-const DETECTION_INTERVAL_MS = 200;
 const DECISION_INTERVAL_MS = 400;
 const LABEL_COLORS = { "wooden block": "#f2c36b", "wooden log": "#e8955a", "red crate": "#ff6b6b" };
-const vision = { detections: null, decision: null, hover: null };
+let lastScene = 0;
+const vision = { detections: null, decision: null, hover: null, binding: {}, bindingSession: null, latencyMs: null };
+const VISION_INTERVAL_MS = 30;
+const FALLBACK_FRAME_MS = 150;
 
 function drawBoxes() {
   const canvas = $("#scene-boxes");
@@ -511,8 +521,15 @@ function drawBoxes() {
   const rect = ([x1, y1, x2, y2]) => [ox + x1 * scale, oy + y1 * scale, (x2 - x1) * scale, (y2 - y1) * scale];
   const session = vision.decision;
   // WHY: Keyed by choice: every model-drawn option shares detection_id -1.
-  const options = (session?.status !== "cancelled" ? session?.options ?? [] : []).map((o, i) => ({ ...o, number: i + 1 }));
-  const optionDetections = new Set(options.map((o) => o.detection_id));
+  if (vision.bindingSession !== session?.id) {
+    vision.binding = {};
+    vision.bindingSession = session?.id ?? null;
+  }
+  const raw = session?.status === "asking" || session?.status === "chosen" ? session.options : [];
+  const bound = bindOptions(raw, snap.detections, vision.binding, snap.frame_at);
+  vision.binding = bound.memory;
+  const options = bound.drawn;
+  const optionDetections = new Set(options.map((o) => o.trackId).filter((id) => id != null));
   ctx.font = "600 11px ui-monospace, Menlo, monospace";
   for (const d of snap.detections) {
     if (optionDetections.has(d.id)) continue;
@@ -529,15 +546,25 @@ function drawBoxes() {
   }
   ctx.globalAlpha = 1;
   for (const option of options) {
-    // WHY: Options are drawn where they were asked, so a renumbered live box cannot move the highlight.
+    // WHY: Options follow their tracked object; a lost or untracked one is dashed.
     const [x, y, w, h] = rect(option.box);
-    const chosen = session.chosen === option.choice_id;
+    const chosen = session.status === "chosen" && session.chosen === option.choice_id;
     const lit = chosen || vision.hover === option.choice_id;
     const color = chosen ? "#4ade80" : lit ? "#7dd3fc" : "#60a5fa";
     ctx.globalAlpha = session.status === "chosen" && !chosen ? 0.35 : 1;
     ctx.strokeStyle = color;
     ctx.lineWidth = chosen ? 4 : lit ? 3.5 : 2.5;
+    ctx.setLineDash(option.state === "live" ? [] : [7, 5]);
     ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+    if (option.state !== "live") {
+      const note = option.state === "lost" ? `last seen ${Math.max(0, snap.frame_at - option.lastSeen).toFixed(1)} s ago` : "not tracked";
+      ctx.font = "600 11px ui-monospace, Menlo, monospace";
+      ctx.fillStyle = "rgba(0,0,0,0.65)";
+      ctx.fillRect(x + 24, y, ctx.measureText(note).width + 8, 16);
+      ctx.fillStyle = color;
+      ctx.fillText(note, x + 28, y + 12);
+    }
     ctx.fillStyle = color;
     ctx.fillRect(x, y, 22, 22);
     ctx.fillStyle = "#0b1220";
@@ -555,25 +582,45 @@ function drawBoxes() {
   ctx.globalAlpha = 1;
 }
 
-async function pollDetections() {
+let shownUrl = null;
+let lastFallback = 0;
+
+async function showFrame(url, snap) {
+  // WHY: The frame and its boxes go on screen in the same step, so boxes never sit on another frame.
+  const blob = await (await fetch(url)).blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const img = $("#scene-img");
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = objectUrl; });
+  img.closest(".frame").classList.add("live");
+  if (shownUrl) URL.revokeObjectURL(shownUrl);
+  shownUrl = objectUrl;
+  vision.detections = snap;
+  lastScene = Date.now();
+  drawBoxes();
+  if (snap) vision.latencyMs = Date.now() - snap.frame_at * 1000;
+}
+
+async function visionLoop() {
   try {
     const response = await fetch("/api/detections");
+    if (!response.ok) throw new Error("detector offline");
     const snap = await response.json();
-    vision.detections = response.ok ? snap : null;
-    $("#detector-status").textContent = response.ok
-      ? `${snap.detections.length} objects · ${snap.fps} fps`
-      : "detector offline";
+    if (snap.seq && snap.seq !== vision.detections?.seq) {
+      await showFrame(`/api/detections/frame?seq=${snap.seq}`, snap);
+    }
+    $("#detector-status").textContent = `${snap.detections.length} objects · ${snap.fps} fps · ${vision.latencyMs != null ? Math.round(vision.latencyMs) : "—"} ms`;
   } catch {
-    vision.detections = null;
     $("#detector-status").textContent = "detector offline";
+    if (Date.now() - lastFallback > FALLBACK_FRAME_MS) {
+      lastFallback = Date.now();
+      await showFrame(`/camera/scene?t=${Date.now()}`, null).catch(() => {});
+    }
   }
-  drawBoxes();
-  setTimeout(pollDetections, DETECTION_INTERVAL_MS);
+  setTimeout(visionLoop, VISION_INTERVAL_MS);
 }
 
 function chooserLabel(chosenBy) {
   if (!chosenBy) return "";
-  if (chosenBy.source === "keyboard") return "Chosen by keyboard";
   const confidence = chosenBy.confidence != null ? `, ${Math.round(chosenBy.confidence * 100)}%` : "";
   return `Chosen by BCI (gaze${confidence})`;
 }
@@ -582,7 +629,7 @@ function renderDecision() {
   const session = vision.decision;
   const card = $(".decision");
   card.dataset.status = session?.status ?? "idle";
-  $("#decision-status").textContent = !session ? "idle" : session.status === "asking" ? "waiting for BCI…" : session.status;
+  $("#decision-status").textContent = !session ? "idle" : { asking: "waiting for BCI…", thinking: "asking the model…", chosen: "chosen by BCI" }[session.status] ?? session.status;
   $("#decision-question").textContent = session?.question ?? "";
   const list = $("#decision-options");
   if (list.dataset.session !== session?.id) {
@@ -629,6 +676,9 @@ function setupDecision() {
     button.textContent = "Asking…";
     delete result.dataset.error;
     result.textContent = "";
+    vision.decision = { status: "thinking" };
+    renderDecision();
+    drawBoxes();
     const answer = await post("/api/decision/ask", { instruction: $("#decision-instruction").value.trim() });
     button.disabled = false;
     button.textContent = "Ask";
@@ -643,15 +693,8 @@ function setupDecision() {
     drawBoxes();
   });
   window.addEventListener("resize", drawBoxes);
-  pollDetections();
+  visionLoop();
   pollDecision();
-}
-
-function chooseByKeyboard(number) {
-  const option = vision.decision?.status === "asking" ? vision.decision.options[number - 1] : null;
-  if (!option) return false;
-  post("/api/band/simulate", { type: "gaze", choice_id: option.choice_id, confidence: 1 });
-  return true;
 }
 
 /* ── Keyboard ───────────────────────────────────────── */
@@ -670,16 +713,6 @@ document.addEventListener("keydown", (event) => {
     stopAll();
     return;
   }
-  if (!$("#keyboard-fallback").checked || typing(event.target) || event.metaKey || event.ctrlKey) return;
-  if (/^[1-6]$/.test(event.key) && chooseByKeyboard(Number(event.key))) {
-    event.preventDefault();
-    return;
-  }
-  const tilt = TILT_KEYS[event.key];
-  const signal = tilt ? ["tilt", tilt] : SIGNAL_KEYS[event.key.toLowerCase()];
-  if (!signal) return;
-  event.preventDefault();
-  post("/api/band/simulate", { type: signal[0], direction: signal[1], confidence: 1 });
 });
 
 /* ── Start ──────────────────────────────────────────── */
@@ -687,8 +720,6 @@ const ARMS = [];
 $("#stop-all").addEventListener("click", stopAll);
 const config = await (await fetch("/api/config")).json();
 const sceneAge = $("#scene-age");
-let lastScene = 0;
-cameraLoop($("#scene-img"), "/camera/scene", () => { lastScene = Date.now(); });
 setInterval(() => { sceneAge.textContent = lastScene ? `live · ${clock(lastScene)}` : "no frame"; }, 500);
 await setupAgentSettings(config);
 for (const [name, info] of Object.entries(config.arms)) ARMS.push(createArm(name, info));

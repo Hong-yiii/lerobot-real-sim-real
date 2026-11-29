@@ -1,6 +1,8 @@
 import json
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from decision import (
     DecisionError,
     answer,
@@ -109,11 +111,70 @@ def test_an_unknown_choice_is_ignored_and_recorded() -> None:
     still = answer(session(), "choice_9", "band", 0.5)
 
     assert still.status == "asking"
-    assert still.ignored == ({"choice_id": "choice_9", "source": "band"},)
+    assert still.ignored[0]["choice_id"] == "choice_9"
+    assert still.ignored[0]["reason"] == "not an option of this question"
+
+
+def test_a_gaze_without_confidence_is_not_a_choice() -> None:
+    # WHY: The real band acknowledged cues with {"choice_id": ..., "confidence": null,
+    # "detail": "busy (look)"}; the console took that as a choice the user never made.
+    still = answer(session(), "choice_2", "band", None)
+
+    assert still.status == "asking"
+    assert still.chosen is None
+    assert still.ignored[0]["reason"] == "no confidence, so not a choice"
+
+
+def test_nothing_but_the_band_can_choose() -> None:
+    for source in ("keyboard", "console", "model", "default", "timer"):
+        assert answer(session(), "choice_1", source, 1.0).status == "asking"
+
+
+def test_a_new_session_starts_unchosen() -> None:
+    fresh = session()
+
+    assert fresh.status == "asking"
+    assert fresh.chosen is None
+    assert fresh.chosen_by is None
 
 
 def test_a_finished_session_does_not_change() -> None:
-    chosen = answer(session(), "choice_1", "keyboard", None)
+    chosen = answer(session(), "choice_1", "band", 0.8)
 
     assert answer(chosen, "choice_2", "band", 0.9) == chosen
     assert cancel(chosen) == chosen
+
+
+signals = st.lists(
+    st.tuples(
+        st.one_of(st.none(), st.text(max_size=12)),
+        st.sampled_from(["band", "keyboard", "console", "model"]),
+        st.one_of(st.none(), st.floats(allow_nan=True, allow_infinity=True)),
+    ),
+    max_size=40,
+)
+
+
+@given(signals)
+def test_a_waiting_session_stays_unchosen_without_a_matching_band_gaze(
+    received: list[tuple[str | None, str, float | None]],
+) -> None:
+    # INVARIANT: Only a band gaze naming an option, with a confidence in [0, 1], chooses.
+    current = session()
+    options = {o.choice_id for o in current.options}
+    for choice_id, source, confidence in received:
+        valid = (
+            source == "band"
+            and choice_id in options
+            and confidence is not None
+            and 0.0 <= confidence <= 1.0
+        )
+        before = current
+        current = answer(current, choice_id, source, confidence)
+        if before.status == "asking" and not valid:
+            assert current.status == "asking"
+            assert current.chosen is None
+        if before.status == "asking" and valid:
+            assert current.chosen == choice_id
+            assert current.chosen_by is not None
+            assert current.chosen_by["source"] == "band"

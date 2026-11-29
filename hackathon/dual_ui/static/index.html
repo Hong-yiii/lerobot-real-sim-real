@@ -87,6 +87,7 @@
       </form>
       <p class="decision-question" id="decision-question"></p>
       <ol class="decision-options" id="decision-options"></ol>
+      <p class="bci-live" id="bci-live">BCI: no signal yet</p>
       <p class="decision-result" id="decision-result" aria-live="polite"></p>
     </section>
 
@@ -97,11 +98,7 @@
         <label class="field grow"><span>Cue choice</span><input id="cue-choice" value="block_1" autocomplete="off"></label>
         <button type="submit" class="btn">Send cue</button>
       </form>
-      <label class="toggle">
-        <input type="checkbox" id="keyboard-fallback">
-        <span>Keyboard fallback</span>
-      </label>
-      <p class="hint keys">Arrows tilt · <kbd>G</kbd> gaze · <kbd>B</kbd> double blink · <kbd>C</kbd> clench · <kbd>1</kbd>–<kbd>6</kbd> choose an option</p>
+      <p class="hint">Only the real BCI band can send signals or choose. <kbd>Space</kbd> stops both arms.</p>
     </div>
   </section>
 
