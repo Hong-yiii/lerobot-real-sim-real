@@ -183,6 +183,26 @@ uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
 
 Omit `--all` for the single-block `cube_a` baseline.
 
+### Evaluate a one-block handoff
+
+This experiment starts from crate seed 7 and ends when the left arm has carried
+`cube_b` away from the exchange area and held it for half a simulated second.
+The verifier checks the right gripper has opened, the block follows the
+left tool, and the arms have no sampled contact.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 7 --expose-crate-poses -- python hackathon/handoff.py control
+```
+
+The `receiver_yaw` variant turns the receiving grasp a quarter turn.
+`staging_dwell` waits one additional second after the donor clears the table
+handoff. `direct` tests an airborne exchange and uses a coordinated Rua
+sequence to check inter-arm clearance during the receiver approach.
+`recover_yaw` starts with the quarter-turn grasp and replans once to the
+original grasp if preview refuses it, while the cube is still staged.
+Each run saves handoff events and a measured result in its run directory.
+
 ## Replay the timing experiment
 
 The timing candidate raises the coordinated joint speed cap from 0.25 to
