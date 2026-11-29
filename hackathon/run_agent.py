@@ -56,7 +56,7 @@ def serve(station_url: str, audit: Path) -> None:
         ]
 
     @server.tool(
-        description="Propose the fixed bimanual readiness check to the host. Does not move the arms. Use only when the requested intent calls for readiness or a small coordinated move.",
+        description="Queue the fixed bimanual readiness check. The authorized host runs it after this agent turn. Use only when the intent calls for readiness or a small coordinated move.",
         annotations=ToolAnnotations(readOnlyHint=True),
     )
     def request_bimanual_readiness() -> dict[str, str]:
@@ -66,7 +66,7 @@ def serve(station_url: str, audit: Path) -> None:
                 "Observe the scene first and request at most one readiness check"
             )
         requested = True
-        proposal = {"skill": READY_SKILL}
+        proposal = {"skill": READY_SKILL, "status": "queued_for_host"}
         record("request_bimanual_readiness", proposal)
         return proposal
 
@@ -87,7 +87,8 @@ def run_agent(intent: str, allow_readiness_motion: bool) -> None:
         "Use the Rua MCP tools for the simulated scene. Observe the scene first. "
         f"{scope} Request a readiness check only when it is authorized and explicitly requested. "
         "If a requested task needs a missing object or skill, report what is missing. "
-        "Describe proposed skills as requests. User intent: " + json.dumps(intent)
+        "After queueing a check, report that the host will run it after this turn. User intent: "
+        + json.dumps(intent)
     )
     settings = {
         "service_tier": SERVICE_TIER,
@@ -156,7 +157,9 @@ def run_agent(intent: str, allow_readiness_motion: bool) -> None:
     ]
     execution: dict[str, object] = {"status": "no_motion"}
     if proposals:
-        if not allow_readiness_motion or proposals != [{"skill": READY_SKILL}]:
+        if not allow_readiness_motion or proposals != [
+            {"skill": READY_SKILL, "status": "queued_for_host"}
+        ]:
             raise RuntimeError("Unexpected skill request")
         execution = {
             "status": "verified",
@@ -168,7 +171,7 @@ def run_agent(intent: str, allow_readiness_motion: bool) -> None:
             "intent": intent,
             "model": MODEL,
             "service_tier_requested": SERVICE_TIER,
-            "agent_answer": last_message.read_text().strip(),
+            "agent_reply_before_execution": last_message.read_text().strip(),
             "tool_calls": calls,
             "execution": execution,
         }
