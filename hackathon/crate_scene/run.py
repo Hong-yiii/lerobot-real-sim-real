@@ -99,13 +99,23 @@ def main(
         next_sample = 0.0
         names = ["crate", *(block.name for block in blocks)]
         bodies = {name: data.body(name) for name in names}
+        sides = [
+            model.body(int(body)).name.partition("_")[0] for body in model.geom_bodyid
+        ]
+        inter_arm_contact_steps = 0
 
         def after_step() -> None:
-            nonlocal next_sample
+            nonlocal next_sample, inter_arm_contact_steps
+            if any(
+                {sides[contact.geom1], sides[contact.geom2]} == {"left", "right"}
+                for contact in data.contact
+            ):
+                inter_arm_contact_steps += 1
             if data.time >= next_sample:
                 sample = {
                     "seed": seed,
                     "time_s": data.time,
+                    "inter_arm_contact_steps": inter_arm_contact_steps,
                     "bodies": {
                         name: {
                             "position_m": body.xpos.tolist(),

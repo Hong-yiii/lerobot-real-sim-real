@@ -11,7 +11,7 @@ from crate_scene.layout import load_layout_file
 from crate_scene.profile import DEFAULT_LAYOUT
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import TextContent, ToolAnnotations
-from pick_place import execute_pick_place
+from pick_place import TRANSFERS, Block, execute_pick_place
 from rua_sandbox import CRATE_PROFILE, SCENE_CAMERAS, connect_sandbox, sandbox_profile
 from smoke import check_motion
 
@@ -20,17 +20,49 @@ SERVICE_TIER = "fast"
 READY_SKILL = "bimanual_readiness"
 
 
+def transfer_requests(proposals: list[dict]) -> dict[Block, bool]:
+    requests: dict[Block, bool] = {}
+    pending = None
+    for call in proposals:
+        result = call["result"]
+        block = result.get("block")
+        if block not in TRANSFERS or result.get("status") != "queued_for_host":
+            raise RuntimeError("Request a supported block in the seed-7 crate scene")
+        if call["tool"] == "request_pick" and pending is None and block not in requests:
+            pending = block
+            requests[block] = False
+        elif (
+            call["tool"] == "request_place"
+            and block == pending
+            and result.get("destination") == "crate"
+        ):
+            requests[block] = True
+            pending = None
+        else:
+            raise RuntimeError("Queue a pick and then a place for each distinct block")
+    return requests
+
+
 def serve(station_url: str, audit: Path) -> None:
     os.environ["HEBBIAN_STATION_URL"] = station_url
     profile = sandbox_profile()
     cameras = SCENE_CAMERAS[profile]
     server = FastMCP("Rua bimanual MuJoCo")
     observed = False
-    queued: list[str] = []
+    queued: list[dict] = []
 
     def record(name: str, result: object) -> None:
         with audit.open("a") as log:
             print(json.dumps({"tool": name, "result": result}), file=log)
+
+    def queue_transfer(name: str, result: dict[str, str]) -> dict[str, str]:
+        if not observed:
+            raise RuntimeError("Observe the scene before queueing a transfer")
+        call = {"tool": name, "result": result}
+        transfer_requests([*queued, call])
+        record(name, result)
+        queued.append(call)
+        return result
 
     @server.tool(
         description="Read both simulated arms and configured objects, with the external and both wrist images. Call before requesting a skill.",
@@ -58,6 +90,10 @@ def serve(station_url: str, audit: Path) -> None:
                     for arm in state.arms
                 },
             }
+            if profile == CRATE_PROFILE:
+                report["seed_7_pick_arms"] = {
+                    block: transfer.arm for block, transfer in TRANSFERS.items()
+                }
             frames = [(name, await station.camera_jpeg(name)) for name in cameras]
         report["camera_frames"] = [
             {"name": name, "captured_at_unix_ns": frame.captured_at_unix_ns}
@@ -86,40 +122,29 @@ def serve(station_url: str, audit: Path) -> None:
             raise RuntimeError(
                 "Observe the scene first and request at most one readiness check"
             )
-        queued.append("readiness")
         proposal = {"skill": READY_SKILL, "status": "queued_for_host"}
         record("request_bimanual_readiness", proposal)
+        queued.append({"tool": "request_bimanual_readiness", "result": proposal})
         return proposal
 
     @server.tool(
-        description="Queue a pick of cube_a, the supported block in the seed-7 crate scene. The host will execute it after this turn.",
+        description="Queue a pick of cube_a, cube_b or bar in the seed-7 crate scene. For a transfer, queue its matching place before the next pick.",
         annotations=ToolAnnotations(readOnlyHint=True),
     )
-    def request_pick(block: Literal["cube_a"]) -> dict[str, str]:
-        if not observed or queued:
-            raise RuntimeError("Observe the scene first and queue at most one pick")
-        queued.append("pick")
-        proposal = {"block": block, "status": "queued_for_host"}
-        record("request_pick", proposal)
-        return proposal
+    def request_pick(block: Block) -> dict[str, str]:
+        return queue_transfer(
+            "request_pick", {"block": block, "status": "queued_for_host"}
+        )
 
     @server.tool(
         description="Queue placement of the block just queued for pick into the crate. The host will place it after verifying the pick.",
         annotations=ToolAnnotations(readOnlyHint=True),
     )
-    def request_place(
-        block: Literal["cube_a"], destination: Literal["crate"]
-    ) -> dict[str, str]:
-        if queued != ["pick"]:
-            raise RuntimeError("Queue a pick first and at most one place")
-        queued.append("place")
-        proposal = {
-            "block": block,
-            "destination": destination,
-            "status": "queued_for_host",
-        }
-        record("request_place", proposal)
-        return proposal
+    def request_place(block: Block, destination: Literal["crate"]) -> dict[str, str]:
+        return queue_transfer(
+            "request_place",
+            {"block": block, "destination": destination, "status": "queued_for_host"},
+        )
 
     server.run(transport="stdio")
 
@@ -141,10 +166,10 @@ def run_agent(
     if allow_pick_place:
         enabled_tools.extend(["request_pick", "request_place"])
         scope = (
-            "The host has authorized picking cube_a with the right arm and placing it "
-            "into the crate. To put a block in the crate, queue request_pick and then "
-            "request_place for the same block. A queued pick can be followed by a place "
-            "in this turn. The host verifies the pick before running the place."
+            "The host has authorized transfers of cube_a, cube_b and bar into the crate. "
+            "For each requested block, queue request_pick and then request_place for "
+            "that block before starting the next pair. An all-block request needs three "
+            "pairs. The host assigns the arms, coordinates the motion and verifies the result."
         )
     prompt = (
         "Use the Rua MCP tools for the simulated scene. Observe the scene first. "
@@ -223,21 +248,6 @@ def run_agent(
             "status": "queued_for_host",
         },
     }
-    pick = {
-        "tool": "request_pick",
-        "result": {
-            "block": "cube_a",
-            "status": "queued_for_host",
-        },
-    }
-    place = {
-        "tool": "request_place",
-        "result": {
-            "block": "cube_a",
-            "destination": "crate",
-            "status": "queued_for_host",
-        },
-    }
     execution: dict[str, object] = {"status": "no_motion"}
     error = None
     try:
@@ -249,8 +259,8 @@ def run_agent(
                 ),
                 "valid_camera_frames": len(SCENE_CAMERAS[sandbox_profile()]),
             }
-        elif allow_pick_place and proposals in ([pick], [pick, place]):
-            execution = asyncio.run(execute_pick_place(place=proposals[-1] == place))
+        elif allow_pick_place and proposals:
+            execution = asyncio.run(execute_pick_place(transfer_requests(proposals)))
         elif proposals:
             raise RuntimeError("Unexpected skill request")
     except (RuntimeError, TimeoutError) as failure:
