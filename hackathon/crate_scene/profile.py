@@ -1,17 +1,16 @@
-"""Writes the station profile for the two arms from layout.toml and prints the solved layout."""
-
 import math
 from pathlib import Path
 
 import cyclopts
 
+from . import PROFILE_NAME
 from .layout import Layout, load_layout_file, solve_layout
 
 DEFAULT_LAYOUT = Path(__file__).resolve().with_name("layout.toml")
-PROFILE_NAME = "so101-two-arm-crate-mujoco"
 RESIDUAL_WARNING_CM = 3.0
 
-command_line = cyclopts.App(help=__doc__)
+CLI_HELP = "Writes the station profile for the two arms from layout.toml and prints the solved layout."
+command_line = cyclopts.App(help=CLI_HELP)
 
 
 def profile_text(layout: Layout) -> str:

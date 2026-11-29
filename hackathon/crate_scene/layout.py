@@ -1,10 +1,6 @@
-"""Turns the tape measurements in layout.toml into poses on the tabletop.
-
-World frame (from the table sketch): the tabletop is z = 0 and the origin is the
-table corner by the camera. +x runs along the camera's edge towards the left arm's
-edge; +y runs towards the right arm's edge.
-"""
-
+# CONSTRAINT: World frame (from the table sketch): the tabletop is z = 0 and the origin
+# is the table corner by the camera. +x runs along the camera's edge towards the left
+# arm's edge; +y runs towards the right arm's edge.
 import itertools
 import math
 import tomllib
@@ -17,12 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PointName = Literal["left_arm", "right_arm", "crate", "camera"]
 POINTS: tuple[PointName, ...] = ("left_arm", "right_arm", "crate", "camera")
-ARM_POINTS: dict[str, PointName] = {"left": "left_arm", "right": "right_arm"}
+ArmName = Literal["left", "right"]
+ARM_POINTS: dict[ArmName, PointName] = {"left": "left_arm", "right": "right_arm"}
 Positive = Annotated[float, Field(gt=0)]
 Fraction = Annotated[float, Field(ge=0, le=1)]
 
 SOLVER_ITERATIONS = 100
-# Below this offset from the camera-to-right-arm line, the table's sides are undefined.
+# WHY: Below this offset from the camera-to-right-arm line, the table's sides are undefined.
 MINIMUM_LEFT_ARM_OFFSET_METERS = 0.01
 
 
@@ -36,9 +33,9 @@ class Distance(_Strict):
 
 
 class TableSpec(_Strict):
-    # Angle between the camera-to-right-arm line and the camera's table edge.
+    # CONSTRAINT: Angle between the camera-to-right-arm line and the camera's table edge.
     camera_to_right_arm_degrees: Annotated[float, Field(gt=0, lt=90)]
-    # How far inside the table edges the arm bases and the camera sit.
+    # CONSTRAINT: How far inside the table edges the arm bases and the camera sit.
     edge_margin_cm: Positive
 
 
@@ -54,14 +51,14 @@ class CrateSpec(_Strict):
 class CameraSpec(_Strict):
     height_cm: Positive
     field_of_view_degrees: Annotated[float, Field(gt=0, lt=180)]
-    # "workspace": the tabletop point midway between the arm bases and the crate centre.
+    # CONSTRAINT: "workspace": the tabletop point midway between the arm bases and the crate centre.
     # "crate": the crate centre.
     look_at: Literal["workspace", "crate"] = "workspace"
 
 
 class ArmSpec(_Strict):
-    # Unset: the arm faces straight into the table from its nearest edge.
-    # Otherwise 0 faces +x and positive turns anticlockwise seen from above.
+    # CONSTRAINT: Unset, the arm faces straight into the table from its nearest edge.
+    # Otherwise zero yaw faces +x and positive turns anticlockwise seen from above.
     yaw_degrees: float | None = None
 
 
@@ -94,7 +91,7 @@ class LayoutFile(_Strict):
     table: TableSpec
     crate: CrateSpec
     camera: CameraSpec
-    arms: dict[Literal["left", "right"], ArmSpec]
+    arms: dict[ArmName, ArmSpec]
     blocks: BlocksSpec
 
     @model_validator(mode="after")
@@ -137,8 +134,7 @@ class CratePose:
 
     @property
     def half_extents(self) -> tuple[float, float]:
-        """Half footprint along the crate's local x and y. At yaw 0 the long side
-        (length) runs along the table's x edge, as in the sketch."""
+        # CONSTRAINT: At yaw zero the long side runs along the table's x edge, as in the sketch.
         return self.length / 2, self.width / 2
 
 
@@ -164,7 +160,7 @@ class Layout:
     table: TableBounds
     crate: CratePose
     camera: CameraPose
-    # Solved minus measured distance for each measured pair, in centimetres.
+    # CONSTRAINT: Solved minus measured distance for each measured pair, in centimetres.
     residuals_cm: dict[tuple[PointName, PointName], float]
 
 
@@ -173,7 +169,7 @@ def load_layout_file(path: Path) -> LayoutFile:
 
 
 def _initial_guess(distances: np.ndarray) -> np.ndarray:
-    # Classical multidimensional scaling: exact for consistent distances.
+    # WHY: Classical multidimensional scaling: exact for consistent distances.
     count = len(distances)
     centring = np.eye(count) - np.ones((count, count)) / count
     gram = -0.5 * centring @ (distances**2) @ centring
@@ -183,7 +179,7 @@ def _initial_guess(distances: np.ndarray) -> np.ndarray:
 
 
 def _refine(positions: np.ndarray, distances: np.ndarray) -> np.ndarray:
-    # Gauss-Newton on the measured distances; lstsq absorbs the free rigid motion.
+    # WHY: Gauss-Newton on the measured distances; lstsq absorbs the free rigid motion.
     pairs = list(itertools.combinations(range(len(positions)), 2))
     for _ in range(SOLVER_ITERATIONS):
         residuals = np.empty(len(pairs))
@@ -213,7 +209,7 @@ def _to_world_frame(
             "The left arm lies on the line from the camera to the right arm, so the "
             "table's sides are undefined. Check the distances in layout.toml."
         )
-    # The sketch has the left arm clockwise of the camera-to-right-arm line.
+    # CONSTRAINT: The sketch has the left arm clockwise of the camera-to-right-arm line.
     mirror = np.array([1.0, -1.0]) if side > 0 else np.array([1.0, 1.0])
     mirrored = {name: (p - camera) * mirror for name, p in positions.items()}
     current = math.atan2(*reversed(mirrored["right_arm"]))
@@ -231,6 +227,12 @@ def _table_bounds(points: dict[PointName, np.ndarray], margin: float) -> TableBo
     return TableBounds(
         x_min=0.0, x_max=float(upper[0]), y_min=0.0, y_max=float(upper[1])
     )
+
+
+def _arm_yaw(spec: ArmSpec, base: np.ndarray, table: TableBounds) -> float:
+    if spec.yaw_degrees is None:
+        return _facing_into_table(float(base[0]), float(base[1]), table)
+    return math.radians(spec.yaw_degrees)
 
 
 def _facing_into_table(x: float, y: float, table: TableBounds) -> float:
@@ -293,13 +295,11 @@ def solve_layout(layout: LayoutFile) -> Layout:
         ),
         field_of_view_degrees=layout.camera.field_of_view_degrees,
     )
-    arms = {
+    arms: dict[str, ArmPose] = {
         arm: ArmPose(
             x=float(points[point][0]),
             y=float(points[point][1]),
-            yaw_radians=_facing_into_table(*points[point], table)
-            if layout.arms[arm].yaw_degrees is None
-            else math.radians(layout.arms[arm].yaw_degrees),
+            yaw_radians=_arm_yaw(layout.arms[arm], points[point], table),
         )
         for arm, point in ARM_POINTS.items()
     }

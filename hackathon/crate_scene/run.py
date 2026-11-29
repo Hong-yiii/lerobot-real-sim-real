@@ -1,9 +1,3 @@
-"""Serves the crate scene to a station started with the generated profile.
-
-Cameras: "scene" (the external camera) and "<arm>_wrist" on each arm. Launch through
-hackathon/run_sim.py --scene crate, which also generates and loads the profile.
-"""
-
 import io
 import secrets
 import signal
@@ -32,7 +26,8 @@ from .layout import load_layout_file, solve_layout
 from .objects import SCENE_CAMERA_NAME
 from .profile import DEFAULT_LAYOUT
 
-command_line = cyclopts.App(help=__doc__)
+CLI_HELP = 'Serves the crate scene to a station started with the generated profile.\n\nCameras: "scene" (the external camera) and "<arm>_wrist" on each arm. Launch through\nhackathon/run_sim.py --scene crate, which also generates and loads the profile.'
+command_line = cyclopts.App(help=CLI_HELP)
 
 
 @command_line.default
@@ -43,7 +38,7 @@ def main(
     seed: int | None = None,
     outcome_path: Path | None = None,
 ) -> None:
-    # The harness stops the simulator with SIGTERM; unwind so the outcome is written.
+    # WHY: The harness stops the simulator with SIGTERM; unwind so the outcome is written.
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     configs = load_station_arms(socket_directory)
     layout_file = load_layout_file(layout)

@@ -1,5 +1,3 @@
-"""Scatters the blocks on the table where at least one arm can reach them."""
-
 import math
 from dataclasses import dataclass
 
@@ -50,10 +48,11 @@ def place_blocks(
     arms = list(layout.arms.values())
     placed: list[BlockPlacement] = []
     for block in blocks.items:
-        size = tuple(side / 100 for side in block.size_cm)
+        x_cm, y_cm, z_cm = block.size_cm
+        size = (x_cm / 100, y_cm / 100, z_cm / 100)
         radius = footprint_radius(size)
         for _ in range(ATTEMPTS_PER_BLOCK):
-            # Sample uniformly over the reachable annulus of a randomly chosen arm.
+            # WHY: Sample uniformly over the reachable annulus of a randomly chosen arm.
             arm = arms[int(rng.integers(len(arms)))]
             distance = math.sqrt(rng.uniform(reach_min**2, reach_max**2))
             bearing = rng.uniform(-math.pi, math.pi)

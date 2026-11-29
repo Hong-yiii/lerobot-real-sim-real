@@ -43,6 +43,12 @@ drift. Describe the resulting behavior, how it was checked, and any unverified
 integration or hardware behavior. Update the existing topic guide alongside a
 change rather than adding another overview of the same workflow.
 
+## Pull requests
+
+Include a Rollout section in every pull request description with an inline
+recording of the change being validated. For changes without visible behavior,
+record the validation command and its result.
+
 ## Validation
 
 Run the affected language’s formatting, lint and type checks, then the relevant

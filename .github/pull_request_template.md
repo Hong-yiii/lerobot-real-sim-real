@@ -7,6 +7,10 @@
 - [ ] `cargo clippy --all-targets --all-features`, `cargo fmt` and `cargo test` (controller changes)
 - [ ] Simulation only, or tried on a real arm (say which arm and what you checked)
 
+## Rollout
+
+<!-- Embed a recording of the change being validated here. For changes without visible behavior, record the validation command and its result. -->
+
 ## Notes for reviewers
 
 Robot-motion or safety-limit changes: describe the clearance and supervision you used.

@@ -21,7 +21,7 @@ def in_crate_frame(x: float, y: float) -> tuple[float, float]:
 
 @settings(max_examples=300, deadline=None)
 @given(st.integers(min_value=0, max_value=2**32 - 1))
-def test_every_block_is_reachable_clear_of_the_crate_and_apart(seed):
+def test_every_block_is_reachable_clear_of_the_crate_and_apart(seed: int) -> None:
     blocks = LAYOUT_FILE.blocks
     placements = place_blocks(LAYOUT, blocks, np.random.default_rng(seed))
 
@@ -56,14 +56,14 @@ def test_every_block_is_reachable_clear_of_the_crate_and_apart(seed):
             )
 
 
-def test_same_seed_gives_same_placement():
+def test_same_seed_gives_same_placement() -> None:
     first = place_blocks(LAYOUT, LAYOUT_FILE.blocks, np.random.default_rng(7))
     second = place_blocks(LAYOUT, LAYOUT_FILE.blocks, np.random.default_rng(7))
 
     assert first == second
 
 
-def test_crowded_table_fails_with_a_clear_message():
+def test_crowded_table_fails_with_a_clear_message() -> None:
     blocks = BlocksSpec.model_validate(
         {**LAYOUT_FILE.blocks.model_dump(), "clearance_cm": 100}
     )
@@ -72,7 +72,7 @@ def test_crowded_table_fails_with_a_clear_message():
         place_blocks(LAYOUT, blocks, np.random.default_rng(0))
 
 
-def test_inverted_reach_band_is_rejected_when_loading():
+def test_inverted_reach_band_is_rejected_when_loading() -> None:
     with pytest.raises(ValueError, match="reach_max_cm"):
         BlocksSpec.model_validate(
             {**LAYOUT_FILE.blocks.model_dump(), "reach_max_cm": 5}

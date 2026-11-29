@@ -1,27 +1,34 @@
 import argparse
+import fcntl
+import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
+from rua_sandbox import ARMS, CRATE_PROFILE, TABLE_PROFILE
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "examples/mujoco_sim"
 STATION_BINARY = Path(sys.executable).with_name("rua")
 STATION_ADDRESS = re.compile(r"^HTTP on (http://127\.0\.0\.1:[1-9]\d*)$", re.MULTILINE)
-ARMS = ("left", "right")
+SIM_SLOTS = 2
 TIMEOUT_STATUS = 124
 STOP_TIMEOUT_SECONDS = 8.0
+SCENE_OUTCOME_FILE = "scene_outcome.json"
+SCENE_PYTHONPATH = os.pathsep.join([str(FIXTURE), str(ROOT / "hackathon")])
 
 
 @dataclass(frozen=True)
@@ -31,29 +38,29 @@ class Scene:
     simulator: list[str]
 
 
-def table_scene(work: Path, logs: Path, seed: int | None) -> Scene:
-    return Scene(
-        "so101-bimanual-mujoco",
-        FIXTURE / "profiles/bimanual.toml",
-        [str(FIXTURE / "run.py"), "--socket-directory", str(work)],
-    )
+def prepare_scene(name: str, work: Path, logs: Path, seed: int | None) -> Scene:
+    if name == "table":
+        return Scene(
+            TABLE_PROFILE,
+            FIXTURE / "profiles/bimanual.toml",
+            [str(FIXTURE / "run.py"), "--socket-directory", str(work)],
+        )
 
-
-def crate_scene(work: Path, logs: Path, seed: int | None) -> Scene:
-    # The profile is regenerated from hackathon/crate_scene/layout.toml for every run.
     profile = logs / "two-arm-crate.toml"
-    subprocess.run(
-        [sys.executable, "-P", "-m", "crate_scene.profile", str(profile)],
-        cwd=ROOT,
-        env={**os.environ, "PYTHONPATH": SCENE_PYTHONPATH},
-        check=True,
-    )
+    with (logs / "layout.log").open("wb") as log:
+        subprocess.run(
+            [sys.executable, "-P", "-m", "crate_scene.profile", str(profile)],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONPATH": SCENE_PYTHONPATH},
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+        )
     seed_arguments = [] if seed is None else ["--seed", str(seed)]
+    # CONSTRAINT: -P keeps the checkout's hebbian_rua source off the import path.
     return Scene(
-        "so101-two-arm-crate-mujoco",
+        CRATE_PROFILE,
         profile,
-        # -P keeps the checkout root off sys.path: its hebbian_rua source would
-        # shadow the installed package.
         [
             "-P",
             "-m",
@@ -66,9 +73,35 @@ def crate_scene(work: Path, logs: Path, seed: int | None) -> Scene:
     )
 
 
-SCENE_OUTCOME_FILE = "scene_outcome.json"
-SCENE_PYTHONPATH = os.pathsep.join([str(FIXTURE), str(ROOT / "hackathon")])
-SCENES = {"table": table_scene, "crate": crate_scene}
+@contextmanager
+def simulator_slot() -> Generator[int]:
+    git_directory = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        text=True,
+    ).strip()
+    lock_dir = Path(git_directory) / "rua-simulator-slots"
+    lock_dir.mkdir(exist_ok=True)
+    waiting = False
+    while True:
+        for slot in range(1, SIM_SLOTS + 1):
+            with (lock_dir / f"{slot}.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield slot
+                return
+        if not waiting:
+            print("Waiting for a Rua simulator slot", file=sys.stderr, flush=True)
+            waiting = True
+        time.sleep(0.2)
 
 
 def wait_for[T](
@@ -99,7 +132,7 @@ def stop(process: subprocess.Popen[bytes]) -> None:
     except ProcessLookupError:
         pass
     except PermissionError as refused:
-        # macOS refuses signals (EPERM, not ESRCH) to a process that is part-way
+        # WHY: macOS refuses signals (EPERM, not ESRCH) to a process that is part-way
         # through exiting, such as the simulator after the station has stopped.
         # Only a process that then fails to exit is an error.
         try:
@@ -247,12 +280,18 @@ def run_sim(
             stop(process)
 
 
-def write_result(logs: Path, args: argparse.Namespace, run: CandidateRun) -> None:
-    # Written after the simulator has stopped, so its outcome file is final.
+def write_result(
+    logs: Path,
+    name: str,
+    seed: int | None,
+    run: CandidateRun,
+    result_path: Path | None,
+) -> None:
+    # WHY: Written after the simulator has stopped, so its outcome file is final.
     outcome_file = logs / SCENE_OUTCOME_FILE
     result = {
-        "scene": args.scene,
-        "seed": args.seed,
+        "scene": name,
+        "seed": seed,
         "logs": str(logs),
         "candidate_status": run.status,
         "timed_out": run.timed_out,
@@ -263,8 +302,8 @@ def write_result(logs: Path, args: argparse.Namespace, run: CandidateRun) -> Non
     }
     text = json.dumps(result, indent=1)
     (logs / "result.json").write_text(text)
-    if args.result_path is not None:
-        args.result_path.write_text(text)
+    if result_path is not None:
+        result_path.write_text(text)
 
 
 def handle_sigterm(signum: int, _frame: object) -> None:
@@ -276,14 +315,15 @@ def main() -> int:
         description="Run a candidate in a fresh, isolated bimanual MuJoCo station."
     )
     parser.add_argument("--startup-timeout", type=int, default=90, metavar="SECONDS")
+    parser.add_argument("--scene", choices=("table", "crate"), default="table")
     parser.add_argument(
-        "--scene",
-        choices=sorted(SCENES),
-        default="table",
-        help="table: arms only (default). crate: the real table's crate, blocks and camera.",
+        "--seed", type=int, help="Block placement seed for the crate scene"
     )
+    parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
     parser.add_argument(
-        "--seed", type=int, help="Crate scene block placement (printed in mujoco.log)."
+        "--allow-readiness-motion",
+        action="store_true",
+        help="Allow the agent to request the fixed simulated readiness move",
     )
     parser.add_argument(
         "--candidate-timeout",
@@ -305,28 +345,60 @@ def main() -> int:
     candidate = args.candidate
     if candidate[:1] == ["--"]:
         candidate = candidate[1:]
-    if not candidate:
+    if args.intent is not None:
+        if not args.intent.strip() or candidate:
+            parser.error(
+                "--intent requires a nonempty prompt and cannot be combined with a command"
+            )
+        if importlib.util.find_spec("mcp") is None or shutil.which("codex") is None:
+            parser.error("Install Codex and run with uv --extra agent to use --intent")
+        candidate = [sys.executable, str(ROOT / "hackathon/run_agent.py")]
+        if args.allow_readiness_motion:
+            candidate.append("--allow-readiness-motion")
+        candidate.extend(["--", args.intent])
+    elif args.allow_readiness_motion:
+        parser.error("--allow-readiness-motion requires --intent")
+    elif not candidate:
         candidate = [sys.executable, str(ROOT / "hackathon/smoke.py")]
 
     signal.signal(signal.SIGTERM, handle_sigterm)
+    try:
+        with simulator_slot() as slot:
+            print(f"Rua simulator slot {slot}/{SIM_SLOTS}", file=sys.stderr, flush=True)
+            return run_in_workspace(
+                candidate,
+                args.startup_timeout,
+                args.scene,
+                args.seed,
+                args.candidate_timeout,
+                args.result_path,
+            )
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def run_in_workspace(
+    candidate: list[str],
+    startup_timeout: int,
+    name: str,
+    seed: int | None,
+    candidate_timeout: float | None,
+    result_path: Path | None,
+) -> int:
     with tempfile.TemporaryDirectory(prefix="rua-", dir="/tmp") as directory:
         work = Path(directory)
         logs = ROOT / "runs/mujoco" / work.name
         logs.mkdir(parents=True)
         try:
-            scene = SCENES[args.scene](work, logs, args.seed)
+            scene = prepare_scene(name, work, logs, seed)
             run = run_sim(
-                candidate,
-                args.startup_timeout,
-                work,
-                logs,
-                scene,
-                args.candidate_timeout,
+                candidate, startup_timeout, work, logs, scene, candidate_timeout
             )
-            write_result(logs, args, run)
+            write_result(logs, name, seed, run, result_path)
             return run.status
-        except KeyboardInterrupt:
-            return 130
         except (
             OSError,
             RuntimeError,

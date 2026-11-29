@@ -1,5 +1,3 @@
-"""Adds the table, crate, blocks and fixed scene camera to a MuJoCo spec."""
-
 import math
 
 import numpy as np
@@ -10,7 +8,7 @@ from .layout import CratePose, Layout
 from .placement import BlockPlacement
 
 SCENE_CAMERA_NAME = "scene"
-# The fixture's floor is at z = 0; the tabletop takes that height instead.
+# CONSTRAINT: The fixture's floor is at z = 0; the tabletop takes that height instead.
 FLOOR_HEIGHT_METERS = -0.75
 TABLE_THICKNESS_METERS = 0.03
 TABLE_RGBA = (0.93, 0.93, 0.92, 1.0)
@@ -24,7 +22,7 @@ def _yaw_quaternion(yaw: float) -> list[float]:
 
 
 def _look_at_quaternion(position: np.ndarray, target: np.ndarray) -> np.ndarray:
-    # MuJoCo cameras look along their local -z with +y up in the image.
+    # CONSTRAINT: MuJoCo cameras look along their local -z with +y up in the image.
     forward = (target - position) / np.linalg.norm(target - position)
     right = np.cross(forward, [0.0, 0.0, 1.0])
     right /= np.linalg.norm(right)
@@ -116,15 +114,17 @@ def add_scene_objects(
     position = np.array(camera.position)
     spec.worldbody.add_camera(
         name=SCENE_CAMERA_NAME,
-        pos=position,
-        quat=_look_at_quaternion(position, np.array(camera.target)),
+        pos=camera.position,
+        quat=_look_at_quaternion(position, np.array(camera.target)).tolist(),
         fovy=camera.field_of_view_degrees,
     )
 
 
 def scene_environment(layout: Layout, blocks: list[BlockPlacement]) -> mujoco.MjSpec:
-    """The fixture's floor, light and sky, with the table and its objects added."""
     spec = mujoco.MjSpec.from_file(str(MujocoSettings().environment))
-    spec.geom("floor").pos = [0.0, 0.0, FLOOR_HEIGHT_METERS]
+    floor = spec.geom("floor")
+    if floor is None:
+        raise ValueError("The MuJoCo environment must have a floor geometry")
+    floor.pos = [0.0, 0.0, FLOOR_HEIGHT_METERS]
     add_scene_objects(spec, layout, blocks)
     return spec

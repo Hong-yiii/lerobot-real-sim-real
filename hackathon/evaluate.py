@@ -1,12 +1,9 @@
-"""Scores a candidate on a fixed set of crate-scene resets and records the result.
+# WHY: Each reset runs in a fresh, isolated station and world (hackathon/run_sim.py).
+# A trial is clean when every block ends in the crate, none leaves the table and the
+# arms never touch. One record per evaluation is appended to runs/evaluations.jsonl.
+#   uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
+#       --resets tuning --label my-idea -- python my_candidate.py
 
-Each reset runs in a fresh, isolated station and world (hackathon/run_sim.py).
-A trial is clean when every block ends in the crate, none leaves the table and the
-arms never touch. One record per evaluation is appended to runs/evaluations.jsonl.
-
-  uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \\
-      --resets tuning --label my-idea -- python my_candidate.py
-"""
 
 import argparse
 import hashlib
@@ -96,7 +93,9 @@ def summarise(trials: list[dict]) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description="Score a candidate on fixed crate-scene resets and record the result."
+    )
     parser.add_argument("--resets", choices=["tuning", "heldout"], required=True)
     parser.add_argument(
         "--label", required=True, help="Name of the hypothesis or reference."

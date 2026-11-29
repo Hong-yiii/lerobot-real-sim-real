@@ -1,7 +1,6 @@
-"""Scores the crate scene from simulator ground truth, which candidates never see."""
+# WHY: The crate scene is scored from simulator ground truth, which candidates never see.
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,9 +8,9 @@ from mujoco_runtime import mujoco
 
 from .layout import Layout
 
-# A block whose centre is this far below the tabletop has fallen off the table.
+# CONSTRAINT: A block whose centre is this far below the tabletop has fallen off the table.
 OFF_TABLE_DEPTH_METERS = 0.05
-# How often, in simulated seconds, the outcome file is refreshed during a run.
+# WHY: How often, in simulated seconds, the outcome file is refreshed during a run.
 WRITE_INTERVAL_SECONDS = 0.5
 
 
@@ -22,7 +21,7 @@ class SceneOutcome:
 
 
 def _in_crate(data: mujoco.MjData, layout: Layout, name: str) -> bool:
-    # Measured in the crate's own frame, so a pushed or turned crate still counts.
+    # WHY: Measured in the crate's own frame, so a pushed or turned crate still counts.
     crate = data.body("crate")
     local = crate.xmat.reshape(3, 3).T @ (data.body(name).xpos - crate.xpos)
     half_x, half_y = layout.crate.half_extents
@@ -51,7 +50,6 @@ def _arm_of(model: mujoco.MjModel, geom: int, arms: list[str]) -> str | None:
 
 
 def arms_touching(model: mujoco.MjModel, data: mujoco.MjData, arms: list[str]) -> bool:
-    """Whether any part of one arm is in contact with another arm."""
     for contact in data.contact[: data.ncon]:
         first = _arm_of(model, int(contact.geom1), arms)
         second = _arm_of(model, int(contact.geom2), arms)
@@ -61,8 +59,6 @@ def arms_touching(model: mujoco.MjModel, data: mujoco.MjData, arms: list[str]) -
 
 
 class OutcomeRecorder:
-    """Tracks arm-to-arm contact every step and keeps an outcome file current."""
-
     def __init__(
         self,
         model: mujoco.MjModel,
@@ -99,5 +95,5 @@ class OutcomeRecorder:
         }
         partial = self._path.with_suffix(".partial")
         partial.write_text(json.dumps(payload, indent=1))
-        os.replace(partial, self._path)
+        partial.replace(self._path)
         self._written_at = float(self._data.time)

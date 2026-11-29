@@ -1,5 +1,3 @@
-"""Builds the crate scene with the fixture's arms and checks it against the real table."""
-
 import math
 from collections.abc import Callable
 from pathlib import Path
@@ -14,10 +12,10 @@ from .layout import BlocksSpec, Layout
 from .objects import scene_environment
 from .placement import BlockPlacement, PlacementImpossible, place_blocks
 
-# The station's base poses come from the generated profile; a stale profile would put
+# INVARIANT: The station's base poses come from the generated profile; a stale profile would put
 # the simulated arms somewhere other than layout.toml says.
 BASE_POSE_TOLERANCE_METERS = 1e-6
-# Gap kept between the arms (in their starting pose) and the crate or any block.
+# INVARIANT: Keep a gap between the arms (in their starting pose) and the crate or any block.
 ARM_CLEARANCE_METERS = 0.02
 CLEAR_SCENE_ATTEMPTS = 500
 
@@ -57,7 +55,6 @@ def _geoms_of(model: mujoco.MjModel, belongs: Callable[[str], bool]) -> list[int
 def arm_clearance_violations(
     model: mujoco.MjModel, data: mujoco.MjData, arms: list[str], objects: list[str]
 ) -> list[tuple[str, str]]:
-    """(arm, object) pairs closer than ARM_CLEARANCE_METERS, using MuJoCo's own geometry."""
     mujoco.mj_forward(model, data)
     fromto = np.zeros(6)
     violations = []
@@ -102,8 +99,6 @@ def build_crate_scene(
     rng: np.random.Generator,
     environment_path: Path,
 ) -> tuple[mujoco.MjModel, mujoco.MjData, list[BlockPlacement]]:
-    """Builds arms, table, crate and blocks, drawing block positions until every block
-    is clear of the arms. Writes the tabletop environment to environment_path."""
     check_arms_match_layout(configs, layout)
     placements = place_blocks(layout, blocks, rng)
     spec = scene_environment(layout, placements)
