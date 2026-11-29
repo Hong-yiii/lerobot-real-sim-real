@@ -4,7 +4,7 @@
 import itertools
 import math
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -316,4 +316,34 @@ def solve_layout(layout: LayoutFile) -> Layout:
         crate=crate,
         camera=camera,
         residuals_cm=residuals,
+    )
+
+
+def move_camera_right_arm_inward(layout: Layout, distance_cm: float) -> Layout:
+    if distance_cm == 0:
+        return layout
+    origin = np.array(layout.camera.position)
+    forward = np.array(layout.camera.target) - origin
+    forward /= np.linalg.norm(forward)
+    image_right = np.cross(forward, [0.0, 0.0, 1.0])
+    image_x = {}
+    for name, arm in layout.arms.items():
+        relative = np.array([arm.x, arm.y, 0.0]) - origin
+        image_x[name] = float(relative @ image_right / (relative @ forward))
+    near, far = sorted(image_x, key=image_x.__getitem__, reverse=True)
+    source, destination = layout.arms[near], layout.arms[far]
+    gap = math.dist((source.x, source.y), (destination.x, destination.y))
+    distance = distance_cm / 100
+    if not 0 < distance < gap:
+        raise ValueError(
+            "The inward move must be positive and shorter than the arm spacing"
+        )
+    fraction = distance / gap
+    x = source.x + fraction * (destination.x - source.x)
+    y = source.y + fraction * (destination.y - source.y)
+    arm_point: PointName = "left_arm" if near == "left" else "right_arm"
+    return replace(
+        layout,
+        arms={**layout.arms, near: replace(source, x=x, y=y)},
+        points={**layout.points, arm_point: (x, y)},
     )

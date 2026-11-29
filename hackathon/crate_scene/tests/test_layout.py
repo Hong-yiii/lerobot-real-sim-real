@@ -9,6 +9,7 @@ from crate_scene.layout import (
     LayoutFile,
     PointName,
     load_layout_file,
+    move_camera_right_arm_inward,
     solve_layout,
 )
 from hypothesis import assume, given, settings
@@ -89,6 +90,21 @@ def test_arms_face_into_the_table_from_their_edges_by_default() -> None:
     # CONSTRAINT: Right arm on the far edge faces -y; left arm on the right-hand edge faces -x.
     assert layout.arms["right"].yaw_radians == pytest.approx(-math.pi / 2)
     assert abs(layout.arms["left"].yaw_radians) == pytest.approx(math.pi)
+
+
+def test_camera_right_base_can_move_toward_the_other_base() -> None:
+    layout = solve_layout(load_layout_file(LAYOUT_PATH))
+    moved = move_camera_right_arm_inward(layout, 7)
+    left = layout.points["left_arm"]
+    right = layout.points["right_arm"]
+    assert math.dist(left, moved.points["left_arm"]) == pytest.approx(0.07)
+    assert math.dist(moved.points["left_arm"], right) == pytest.approx(
+        math.dist(left, right) - 0.07
+    )
+    assert moved.arms["right"] == layout.arms["right"]
+    assert moved.arms["left"].yaw_radians == layout.arms["left"].yaw_radians
+    assert moved.camera == layout.camera
+    assert moved.crate == layout.crate
 
 
 def test_arm_yaw_from_layout_file_overrides_the_default() -> None:

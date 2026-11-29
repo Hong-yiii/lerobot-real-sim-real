@@ -203,6 +203,46 @@ sequence to check inter-arm clearance during the receiver approach.
 original grasp if preview refuses it, while the cube is still staged.
 Each run saves handoff events and a measured result in its run directory.
 
+### Try a long-bar airpass
+
+The seed-7 bar probe aligns the bar on the table and uses its measured pose to
+target the two ends. Both grippers must contact opposing faces at opposite ends
+before the donor opens. `--donor-lift` raises the bar before the receiver
+approaches. `--lift` tries lifting together after both grasps are verified.
+Both variants require 8 mm of table clearance at release and a measured carry
+by the receiver. The bar experiment is exploratory and writes a failed result
+when any of those checks block the transfer.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 7 --camera-right-inward-cm 7 --expose-crate-poses \
+  --record-rollout -- python hackathon/bar_handoff.py --donor-lift 0.107
+```
+
+The base shift follows the line between the bases from the one on the right of
+the external camera image. In this layout that is Rua's `left` arm. The fixture
+retains its base yaw, crate, camera and table. The unshifted fixture is the
+default. `--stage-xy`, `--stage-yaw`, `--reach`, `--receiver-reach` and
+`--offset` steer the rendezvous and the two grasps.
+
+### Compare four recorded runs
+
+An evaluation with `--jobs 4` records the external camera, both wrist cameras
+and the rollout trace for each trial. Open the printed `index.html` path to
+play or seek through four runs together. The videos sit alongside the HTML, so
+keep the output directory together when sharing it. Recording requires
+`ffmpeg`; use `--no-rollout` for a throughput-only run.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
+  --resets tuning --label baseline --jobs 4 --expose-crate-poses \
+  -- python hackathon/pick_place.py --all
+```
+
+To compare different commands on the same seed, record each `run_sim.py`
+launch with `--record-rollout` and `--result-path`, then pass the result files
+to `python hackathon/rollout_view.py --output runs/comparison`.
+
 ## Replay the timing experiment
 
 The timing candidate raises the coordinated joint speed cap from 0.25 to

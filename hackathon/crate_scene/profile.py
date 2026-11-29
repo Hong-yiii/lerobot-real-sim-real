@@ -4,7 +4,7 @@ from pathlib import Path
 import cyclopts
 
 from . import PROFILE_NAME
-from .layout import Layout, load_layout_file, solve_layout
+from .layout import Layout, load_layout_file, move_camera_right_arm_inward, solve_layout
 
 DEFAULT_LAYOUT = Path(__file__).resolve().with_name("layout.toml")
 RESIDUAL_WARNING_CM = 3.0
@@ -44,8 +44,12 @@ def describe(layout: Layout) -> str:
 
 
 @command_line.default
-def main(output: Path, *, layout: Path = DEFAULT_LAYOUT) -> None:
-    solved = solve_layout(load_layout_file(layout))
+def main(
+    output: Path, *, layout: Path = DEFAULT_LAYOUT, camera_right_inward_cm: float = 0
+) -> None:
+    solved = move_camera_right_arm_inward(
+        solve_layout(load_layout_file(layout)), camera_right_inward_cm
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(profile_text(solved))
     print(describe(solved))

@@ -17,6 +17,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from rollout_view import write_view
 from run_sim import SIM_SLOTS, positive_integer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,7 @@ def run_trial(
     *,
     sim_slots: int = SIM_SLOTS,
     expose_crate_poses: bool = False,
+    record_rollout: bool = False,
 ) -> dict:
     with tempfile.TemporaryDirectory() as directory:
         result_path = Path(directory) / "result.json"
@@ -83,6 +85,7 @@ def run_trial(
                 "--sim-slots",
                 str(sim_slots),
                 *(["--expose-crate-poses"] if expose_crate_poses else []),
+                *(["--record-rollout"] if record_rollout else []),
                 "--",
                 *candidate,
             ],
@@ -132,6 +135,14 @@ def main() -> int:
         action="store_true",
         help="Allow a trusted simulator candidate to read live object poses",
     )
+    parser.add_argument(
+        "--rollout",
+        action=argparse.BooleanOptionalAction,
+        help="Capture the three cameras and write a side-by-side view, enabled by default with four jobs.",
+    )
+    parser.add_argument(
+        "--rollout-dir", type=Path, help="Output directory for the eval playback view"
+    )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     candidate = args.candidate[1:] if args.candidate[:1] == ["--"] else args.candidate
@@ -140,6 +151,11 @@ def main() -> int:
 
     seeds = tomllib.loads(RESETS.read_text())[args.resets]
     sim_slots = args.sim_slots or max(SIM_SLOTS, args.jobs)
+    record_rollout = (
+        args.rollout
+        if args.rollout is not None
+        else bool(args.rollout_dir or args.jobs == 4)
+    )
     started = time.time()
     started_monotonic = time.monotonic()
     results = {}
@@ -152,6 +168,7 @@ def main() -> int:
                 args.timeout,
                 sim_slots=sim_slots,
                 expose_crate_poses=args.expose_crate_poses,
+                record_rollout=record_rollout,
             )
             for seed in seeds
         ]
@@ -183,6 +200,11 @@ def main() -> int:
         "summary": summary,
         "trials": trials,
     }
+    if record_rollout:
+        directory = args.rollout_dir or ROOT / "runs" / f"evaluation-{time.time_ns()}"
+        view = write_view(directory, args.label, trials)
+        record["rollout_view"] = str(view)
+        print(f"Rollout view: {view}")
     RECORDS.parent.mkdir(exist_ok=True)
     with RECORDS.open("a") as records:
         fcntl.flock(records, fcntl.LOCK_EX)
