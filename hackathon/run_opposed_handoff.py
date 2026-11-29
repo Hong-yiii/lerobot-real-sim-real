@@ -238,7 +238,7 @@ async def take_end(
     await sequence.inspect_opening(arm, "receiver_open_at_bar")
     await sequence.grip(arm, "receiver_close", 0.0)
     sample = arm.sample()
-    contacts = pinch(sample, arm.spec.arm, face)
+    contacts = pinch(sample, arm.spec.arm, arm.corners, face)
     arm.event(
         "inspect_receiver_grasp",
         grip=asdict(contacts) if contacts else None,
@@ -251,7 +251,7 @@ async def take_end(
 
 def verify_exchange(arm: CrateTransfer, face: int) -> dict[str, float]:
     sample = arm.sample()
-    right, left = (pinch(sample, name, face) for name in ("right", "left"))
+    right, left = (pinch(sample, name, arm.corners, face) for name in ("right", "left"))
     height = clearance(arm, sample)
     if right is None or left is None or abs(right.along - left.along) < 0.037:
         raise RuntimeError(
@@ -272,7 +272,7 @@ async def drop_received_bar(
 ) -> None:
     for attempt in range(4):
         sample = receiver.sample()
-        if pinch(sample, "left", face) is None:
+        if pinch(sample, "left", receiver.corners, face) is None:
             raise RuntimeError("The receiver lost the bar during crate placement")
         corners = receiver.block_in_crate_frame(sample)
         margin = float(np.min(receiver.inner - np.abs(corners[:, :2])))
@@ -330,7 +330,7 @@ async def carry_received(
     await sequence.grip(donor, "donor_release", 1.0)
     await sequence.inspect_opening(donor, "donor_open_after_release")
     await sequence.move(donor, "donor_withdraw", withdraw, 0.20, opening=1.0)
-    if pinch(receiver.sample(), "left", face) is None:
+    if pinch(receiver.sample(), "left", receiver.corners, face) is None:
         raise RuntimeError("The receiver lost its pinch after donor release")
     before, _ = bar_pose(receiver.sample())
     outward = -rotation(left.pinch.quaternion)[:, 2]
@@ -345,7 +345,10 @@ async def carry_received(
         await sequence.move(receiver, "receiver_carry", carry, 0.20)
         after, _ = bar_pose(receiver.sample())
         travelled = math.dist(before, after)
-        if travelled < 0.030 or pinch(receiver.sample(), "left", face) is None:
+        if (
+            travelled < 0.030
+            or pinch(receiver.sample(), "left", receiver.corners, face) is None
+        ):
             raise RuntimeError("The receiver did not independently carry the bar")
         report.update(airpass_verified=True, receiver_carry_m=travelled)
         receiver.event("opposed_airpass_verified", travel_m=travelled)
@@ -377,6 +380,7 @@ async def try_transfer(
         phase="table_pick",
         seed=sample["seed"],
         spawn_m=center.tolist(),
+        bar_size_m=np.ptp(donor.corners, axis=0).tolist(),
         spawn_clearance_m=clearance(donor, sample),
         spawn_on_narrow_face=bool(abs(axes[2, 1]) > abs(axes[2, 2])),
         spawn_yaw_deg=math.degrees(math.atan2(axes[1, 0], axes[0, 0])),
@@ -390,7 +394,7 @@ async def try_transfer(
     await sequence.move(donor, "table_pick_descend", pick.pinch, 0.18, opening=1.0)
     await sequence.grip(donor, "table_pick_close", 0.0)
     before_lift = donor.sample()
-    initial_grip = pinch(before_lift, "right")
+    initial_grip = pinch(before_lift, "right", donor.corners)
     donor.event(
         "inspect_table_pinch",
         grip=asdict(initial_grip) if initial_grip else None,
@@ -404,7 +408,7 @@ async def try_transfer(
         )
         await sequence.move(donor, "table_pick_lift", lift, 0.22)
     sample = donor.sample()
-    held = pinch(sample, "right")
+    held = pinch(sample, "right", donor.corners)
     height = clearance(donor, sample)
     donor.event(
         "inspect_pick_lift",
@@ -452,7 +456,7 @@ async def try_transfer(
     donor_end = plan.donor_end
     meeting = meeting_for(*bar_pose(sample), donor_end, held.face)
     height = clearance(donor, sample)
-    if pinch(sample, "right", held.face) is None or height < 0.07:
+    if pinch(sample, "right", donor.corners, held.face) is None or height < 0.07:
         raise RuntimeError("The donor lost its pinch or clearance during yaw and roll")
     if meeting.top_normal[2] < 0.82 or abs(meeting.pitch) < 0.035:
         raise RuntimeError(
@@ -545,8 +549,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--pitch-deg", type=float, default=10.0)
     parser.add_argument("--pickup-distance", type=float, default=0.0)
-    parser.add_argument("--receiver-pad-offset", type=float, default=0.022)
-    parser.add_argument("--receiver-grip-distance", type=float, default=0.035)
+    parser.add_argument("--receiver-pad-offset", type=float, default=0.018)
+    parser.add_argument("--receiver-grip-distance", type=float, default=0.030)
     parser.add_argument("--end-on", action="store_true")
     args = parser.parse_args()
     if not 0.0 <= args.pickup_distance <= 0.05:

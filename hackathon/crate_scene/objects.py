@@ -99,7 +99,11 @@ def _add_block(spec: mujoco.MjSpec, block: BlockPlacement) -> None:
         type=BOX,
         size=[side / 2 for side in block.size_meters],
         rgba=block.rgba,
-        density=WOOD_DENSITY,
+        density=(
+            WOOD_DENSITY
+            if block.mass_kg is None
+            else block.mass_kg / math.prod(block.size_meters)
+        ),
     )
 
 

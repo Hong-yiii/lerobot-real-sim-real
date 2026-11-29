@@ -22,7 +22,9 @@ class Pinch:
     face: int
 
 
-def pinch(sample: dict, arm: str, face: int | None = None) -> Pinch | None:
+def pinch(
+    sample: dict, arm: str, corners: np.ndarray, face: int | None = None
+) -> Pinch | None:
     fingers = sample["fingertip_points_m"].get(BAR, {})
     fixed, moving = (fingers.get(f"{arm}_{jaw}_finger") for jaw in ("fixed", "moving"))
     if fixed is None or moving is None:
@@ -31,7 +33,7 @@ def pinch(sample: dict, arm: str, face: int | None = None) -> Pinch | None:
     local = (np.array([fixed, moving]) - center) @ axes
     for dimension in (1, 2) if face is None else (face,):
         contact = local[:, dimension]
-        cutoff = 0.013 if dimension == 1 else 0.009
+        cutoff = 0.60 * corners[:, dimension].max()
         if contact.min() < -cutoff and contact.max() > cutoff:
             return Pinch(float(local[:, 0].mean()), float(np.ptp(contact)), dimension)
     return None
@@ -79,7 +81,7 @@ async def plan_pick(
         (0.0, 0.14, -0.14),
     ):
         target = center + end * offset * axis + sign * (half_width - 0.003) * side
-        target[2] = center[2] - 0.004
+        target[2] = max(0.004, center[2] - 0.004)
         toward = target[:2] - base_xy
         toward /= np.linalg.norm(toward)
         approach = (
@@ -106,9 +108,7 @@ async def plan_pick(
     for hover, grip in zip(poses[::2], poses[1::2], strict=True):
         if hover is not None and grip is not None:
             return TablePick(hover, grip)
-    raise RuntimeError(
-        "No near-end tabletop pickup is reachable from the observed spawn"
-    )
+    raise RuntimeError("No tabletop pickup is reachable from the observed spawn")
 
 
 async def plan_pick_lift(

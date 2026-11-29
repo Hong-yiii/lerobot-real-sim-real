@@ -22,6 +22,7 @@ class BlockPlacement:
     z: float
     yaw_radians: float
     roll_radians: float = 0.0
+    mass_kg: float | None = None
 
     @property
     def quaternion(self) -> list[float]:
@@ -101,6 +102,7 @@ def place_blocks(
                     size[1 if on_edge else 2] / 2,
                     yaw,
                     math.pi / 2 if on_edge else 0.0,
+                    None if block.mass_g is None else block.mass_g / 1000,
                 )
             )
             break

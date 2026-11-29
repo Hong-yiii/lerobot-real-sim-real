@@ -254,7 +254,8 @@ and records a refused approach as a trial outcome.
 
 ### Try a tabletop-to-crate airpass
 
-The right arm picks the bar near its center from the seeded tabletop spawn.
+The right arm picks the 10 × 3 × 1.2 cm, 10 g bar near its center from the
+seeded tabletop spawn.
 After lifting, it measures the bar in its gripper and previews poses that yaw,
 roll, and tilt the bar into reach of the left arm. The left arm remeasures the
 presented bar and closes across the upward- and downward-facing surfaces at
@@ -284,8 +285,8 @@ spawn, measured presentation yaw and pitch, and completed phase.
 
 For a paired starting-face trial, keep the seed and base shift fixed. Add
 `--bar-on-edge` before the candidate separator to rest the bar on its
-12 × 3 cm face. The pickup uses the observed face orientation and bar
-dimensions. Use `--receiver-pad-offset 0.018` after the candidate path for the
+10 × 1.2 cm face. The pickup uses the observed face orientation and bar
+dimensions. Use `--receiver-pad-offset 0.012` after the candidate path for the
 narrower pinch.
 
 ### Compare four recorded runs
