@@ -66,6 +66,11 @@ class HeartbeatWatchdog:
         self._last_heard = now
         self._fired = False
 
+    def connected(self, now: float) -> None:
+        # ROBOT-SAFETY: The silence clock starts at connection, so a band that
+        # connects and never speaks still stops the arms.
+        self.heard(now)
+
     def silence_seconds(self, now: float) -> float | None:
         return None if self._last_heard is None else now - self._last_heard
 

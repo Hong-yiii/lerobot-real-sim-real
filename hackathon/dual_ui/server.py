@@ -7,6 +7,8 @@
 import asyncio
 import atexit
 import json
+import re
+import os
 import signal
 import socket
 import subprocess
@@ -21,7 +23,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
-from band import Heartbeat, HeartbeatWatchdog, cue, parse_band_message
+from band import Heartbeat, HeartbeatWatchdog, Signal, cue, parse_band_message
+from decision import DecisionBoard, DecisionError, ask, new_session
 from interlock import Current, motion_refusal, start_refusal
 from stations import ArmLink, fetch, stop_every
 from telemetry import arm_reading
@@ -93,9 +96,16 @@ SCENE_DEVICE = "C922 Pro Stream Webcam"
 SCENE_FRAME = Path(tempfile.gettempdir()) / "dual-ui-scene.jpg"
 SCENE_FRAMES_PER_SECOND = 8
 
+DETECTOR = "http://127.0.0.1:8802"
+DEFAULT_INSTRUCTION = "Which object should the arm pick up next?"
+DECISIONS = DecisionBoard()
+
 # ROBOT-SAFETY: Held across each interlock check and the action it clears, so two
 # requests cannot both pass before either takes effect.
 MOTION_LOCK = threading.Lock()
+# SAFETY: The model key comes only from the environment and is never logged or
+# sent to the page; a key typed in the page takes precedence.
+SERVER_MODEL_KEY = os.environ.get("OPENAI_API_KEY") or None
 
 
 class BandHub:
@@ -136,6 +146,8 @@ class BandHub:
         self.record(
             {"kind": "signal", "source": source, "message": message.model_dump()}
         )
+        if isinstance(message, Signal) and message.type == "gaze" and message.choice_id:
+            DECISIONS.answer(message.choice_id, source, message.confidence)
 
     def status(self, after: int) -> dict[str, object]:
         with self.lock:
@@ -177,6 +189,7 @@ async def band_connection(connection: ServerConnection) -> None:
         return
     peer = str(connection.remote_address)
     BAND.clients.add(connection)
+    BAND.watchdog.connected(time.monotonic())
     BAND.record({"kind": "connected", "source": "band", "peer": peer})
     try:
         async for raw in connection:
@@ -242,14 +255,15 @@ def start_scene_capture() -> None:
     atexit.register(capture.terminate)
 
 
-def lan_address() -> str | None:
-    # WHY: Connecting a UDP socket picks the outgoing interface without sending anything.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        try:
-            probe.connect(("192.0.2.1", 9))
-        except OSError:
-            return None
-        return probe.getsockname()[0]
+def lan_addresses() -> list[str]:
+    # WHY: The band laptop may join any network this Mac is on (hotspot, venue Wi-Fi,
+    # wired), so the page lists every IPv4 address the band can reach.
+    try:
+        listing = subprocess.run(["ifconfig"], capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return []
+    found = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", listing)
+    return [address for address in found if not address.startswith("127.")]
 
 
 def first_arm(state: dict[str, object] | None) -> dict[str, object] | None:
@@ -327,6 +341,12 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/providers":
             reply = fetch(f"{LINKS['white'].agent}/api/model-providers")
             self.reply(reply.status, reply.body, "application/json")
+        elif url.path == "/api/detections":
+            reply = fetch(f"{DETECTOR}/detections")
+            self.reply(reply.status, reply.body, "application/json")
+        elif url.path == "/api/decision":
+            session = DECISIONS.session
+            self.reply_json(HTTPStatus.OK, session.to_json() if session else None)
         elif url.path == "/api/band":
             after = int(parse_qs(url.query).get("after", ["0"])[0])
             self.reply_json(HTTPStatus.OK, BAND.status(after))
@@ -358,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
                 status,
                 {"sent_to": sent, "detail": None if sent else "No band connected."},
             )
+        elif parts == ["api", "decision", "ask"]:
+            self.decide(str(body.get("instruction") or DEFAULT_INSTRUCTION))
         elif parts == ["api", "band", "simulate"]:
             BAND.receive(
                 json.dumps({**body, "source": "keyboard", "timestamp": time.time()}),
@@ -368,6 +390,33 @@ class Handler(BaseHTTPRequestHandler):
             self.arm_action(parts[2], parts[3], body)
         else:
             self.reply_json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
+
+    def decide(self, instruction: str) -> None:
+        key = self.headers.get("X-Model-Api-Key") or SERVER_MODEL_KEY
+        if not key:
+            self.reply_json(HTTPStatus.CONFLICT, {"detail": "No OpenAI key: start the console with OPENAI_API_KEY."})
+            return
+        found = fetch(f"{DETECTOR}/detections")
+        snapshot = found.json()
+        if found.status != HTTPStatus.OK or not isinstance(snapshot, dict):
+            self.reply_json(HTTPStatus.BAD_GATEWAY, {"detail": "The detector is not running on :8802."})
+            return
+        detections = snapshot.get("detections")
+        if not SCENE_FRAME.exists() or not isinstance(detections, list):
+            self.reply_json(HTTPStatus.SERVICE_UNAVAILABLE, {"detail": "No webcam frame yet."})
+            return
+        try:
+            size = (int(snapshot.get("width") or 1280), int(snapshot.get("height") or 720))
+            question, options = ask(SCENE_FRAME.read_bytes(), detections, instruction, key, size)
+        except DecisionError as error:
+            self.reply_json(HTTPStatus.BAD_GATEWAY, {"detail": str(error)})
+            return
+        session = new_session(question, options, instruction)
+        DECISIONS.start(session)
+        BAND.record({"kind": "cue", "source": "console", "message": {"choice_id": f"{len(options)} options: {question}"}})
+        for option in options:
+            BAND.send_cue(option.choice_id)
+        self.reply_json(HTTPStatus.OK, session.to_json())
 
     def arm_action(self, arm: str, action: str, body: dict[str, object]) -> None:
         link = LINKS[arm]
@@ -428,7 +477,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # WHY: The agent takes the station lease itself, so the console hands it back first.
             link.release_lease()
-            reply = link.start_run(request, self.headers.get("X-Model-Api-Key"))
+            reply = link.start_run(
+                request, self.headers.get("X-Model-Api-Key") or SERVER_MODEL_KEY
+            )
         self.reply(reply.status, reply.body or b"{}", "application/json")
 
     def config(self) -> dict[str, object]:
@@ -444,7 +495,7 @@ class Handler(BaseHTTPRequestHandler):
             "arms": arms,
             "reasoning_efforts": REASONING_EFFORTS,
             "inference_modes": INFERENCE_MODES,
-            "lan_ip": lan_address(),
+            "lan_ips": lan_addresses(),
             "band": {
                 "port": BAND_ADDRESS[1],
                 "path": BAND_PATH,

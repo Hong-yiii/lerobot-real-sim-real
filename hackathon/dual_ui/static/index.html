@@ -42,10 +42,11 @@
         <p class="eyebrow">External camera</p>
         <h2 id="scene-title">Logitech C922 · table overview</h2>
       </div>
-      <span class="chip" id="scene-age">—</span>
+      <div class="badges"><span class="chip" id="detector-status">detector —</span><span class="chip" id="scene-age">—</span></div>
     </header>
     <div class="frame frame-scene">
       <img id="scene-img" alt="Overview of the table from the Logitech webcam">
+      <canvas id="scene-boxes" aria-hidden="true"></canvas>
       <p class="frame-empty">No webcam frame yet</p>
     </div>
     <p class="footnote">Captured by this console with ffmpeg, because RUA 0.1.11's macOS capture crashes on the C922. The arms' agents see only their own wrist cameras for now.</p>
@@ -75,6 +76,20 @@
       <div class="confidence"><div class="confidence-fill" id="confidence-fill"></div></div>
     </div>
 
+    <section class="decision" aria-labelledby="decision-title" data-status="idle">
+      <div class="decision-head">
+        <h3 id="decision-title">Decision</h3>
+        <span class="chip" id="decision-status">idle</span>
+      </div>
+      <form class="cue" id="decision-form">
+        <label class="field grow"><span>Ask the agent</span><input id="decision-instruction" value="Which object should the arm pick up next?" autocomplete="off"></label>
+        <button type="submit" class="btn primary" id="decision-ask">Ask</button>
+      </form>
+      <p class="decision-question" id="decision-question"></p>
+      <ol class="decision-options" id="decision-options"></ol>
+      <p class="decision-result" id="decision-result" aria-live="polite"></p>
+    </section>
+
     <ol class="feed" id="band-feed" aria-live="polite"></ol>
 
     <div class="bci-actions">
@@ -86,7 +101,7 @@
         <input type="checkbox" id="keyboard-fallback">
         <span>Keyboard fallback</span>
       </label>
-      <p class="hint keys">Arrows tilt · <kbd>G</kbd> gaze · <kbd>B</kbd> double blink · <kbd>C</kbd> clench</p>
+      <p class="hint keys">Arrows tilt · <kbd>G</kbd> gaze · <kbd>B</kbd> double blink · <kbd>C</kbd> clench · <kbd>1</kbd>–<kbd>6</kbd> choose an option</p>
     </div>
   </section>
 
