@@ -46,13 +46,17 @@ def bar_pose(sample: dict) -> tuple[np.ndarray, np.ndarray]:
 
 
 def grasp_target(
-    center: np.ndarray, axis: np.ndarray, distance: float, yaw: float
+    center: np.ndarray,
+    axis: np.ndarray,
+    distance: float,
+    yaw: float,
+    pad_offset: float = 0.017,
 ) -> list[float]:
     # WHY: The tool point lies inside the fixed jaw, offset from the bar center.
     grip = center + distance * axis
     return [
-        float(grip[0]) + 0.017 * math.cos(yaw),
-        float(grip[1]) + 0.017 * math.sin(yaw),
+        float(grip[0]) + pad_offset * math.cos(yaw),
+        float(grip[1]) + pad_offset * math.sin(yaw),
         float(grip[2]) - 0.003,
     ]
 
@@ -194,7 +198,13 @@ async def receive_end(
             approach=ApproachDirection([0.0, math.sin(tilt), -math.cos(tilt)]),
             jaw_yaw_radians=yaw,
         )
-        position = grasp_target(center, axes[:, 0], -end * receiver_reach, yaw)
+        position = grasp_target(
+            center,
+            axes[:, 0],
+            -end * receiver_reach,
+            yaw,
+            0.017 if face == 1 else 0.012,
+        )
         position[0] += offset
         position[2] = position[2] + depth - 0.016 if airborne else depth
         return position, grasp
@@ -299,6 +309,35 @@ async def lift_together(
     return lowest
 
 
+async def raise_donor(
+    donor: CrateTransfer, donor_pose: ProjectedPose, height: float
+) -> None:
+    yaw = donor_pose.orientation.jaw_yaw_radians
+    if yaw is None:
+        raise RuntimeError("Missing donor yaw after grasp")
+    point = [*donor_pose.position[:2], height]
+    for tilt in (0.0, 0.22, 0.4, 0.6):
+        grasp = GraspOrientation(
+            approach=ApproachDirection([0.0, -math.sin(tilt), -math.cos(tilt)]),
+            jaw_yaw_radians=yaw,
+        )
+        try:
+            await donor.project("donor_air_lift", point, grasp)
+        except RuntimeError:
+            continue
+        await donor.move("donor_air_lift", point, grasp, speed=0.22)
+        lowest = table_clearance(donor)
+        donor.event("inspect_air_lift", bar_clearance_m=lowest)
+        if lowest < 0.008 or not contact_measurements(donor.sample(), "right"):
+            raise RuntimeError(
+                f"Donor could not hold the bar clear of the table ({lowest:.3f} m)"
+            )
+        return
+    raise RuntimeError(
+        f"No donor approach could reach the airpass height {height:.3f} m"
+    )
+
+
 async def run(
     target: list[float],
     yaw: float,
@@ -342,25 +381,11 @@ async def run(
         )
         if not donor_lift:
             await receiver.move(
-                "receiver_preorient", [0.648, 0.222, 0.053], near, speed=0.30
+                "receiver_preorient", [0.648, 0.222, 0.053], near, speed=0.19
             )
         end, donor_pose = await grip_far_end(donor, reach)
         if donor_lift:
-            yaw = donor_pose.orientation.jaw_yaw_radians
-            if yaw is None:
-                raise RuntimeError("Missing donor yaw after grasp")
-            await donor.move(
-                "donor_air_lift",
-                [*donor_pose.position[:2], donor_lift],
-                GraspOrientation(approach="down", jaw_yaw_radians=yaw),
-                speed=0.22,
-            )
-            lowest = table_clearance(donor)
-            donor.event("inspect_air_lift", bar_clearance_m=lowest)
-            if lowest < 0.008 or not contact_measurements(donor.sample(), "right"):
-                raise RuntimeError(
-                    f"Donor could not hold the bar clear of the table ({lowest:.3f} m)"
-                )
+            await raise_donor(donor, donor_pose, donor_lift)
         receive_pose, grasp = await receive_end(
             station,
             lease,

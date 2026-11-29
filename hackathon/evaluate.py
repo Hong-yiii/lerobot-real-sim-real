@@ -67,6 +67,7 @@ def run_trial(
     sim_slots: int = SIM_SLOTS,
     expose_crate_poses: bool = False,
     record_rollout: bool = False,
+    camera_right_inward_cm: float = 0,
 ) -> dict:
     with tempfile.TemporaryDirectory() as directory:
         result_path = Path(directory) / "result.json"
@@ -84,6 +85,8 @@ def run_trial(
                 str(result_path),
                 "--sim-slots",
                 str(sim_slots),
+                "--camera-right-inward-cm",
+                str(camera_right_inward_cm),
                 *(["--expose-crate-poses"] if expose_crate_poses else []),
                 *(["--record-rollout"] if record_rollout else []),
                 "--",
@@ -135,6 +138,7 @@ def main() -> int:
         action="store_true",
         help="Allow a trusted simulator candidate to read live object poses",
     )
+    parser.add_argument("--camera-right-inward-cm", type=float, default=0)
     parser.add_argument(
         "--rollout",
         action=argparse.BooleanOptionalAction,
@@ -169,6 +173,7 @@ def main() -> int:
                 sim_slots=sim_slots,
                 expose_crate_poses=args.expose_crate_poses,
                 record_rollout=record_rollout,
+                camera_right_inward_cm=args.camera_right_inward_cm,
             )
             for seed in seeds
         ]
@@ -189,6 +194,7 @@ def main() -> int:
         "commit": git("rev-parse", "HEAD"),
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "layout_sha256": hashlib.sha256(LAYOUT.read_bytes()).hexdigest(),
+        "camera_right_inward_cm": args.camera_right_inward_cm,
         "resets": args.resets,
         "seeds": seeds,
         "candidate": candidate,
