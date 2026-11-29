@@ -36,6 +36,10 @@ RECEIVER_CARRY = (0.648, 0.205, 0.056)
 DONOR_CLEAR = (0.612, 0.433, 0.145)
 
 
+class ClearanceRefused(RuntimeError):
+    pass
+
+
 async def arm_state(station: StationClient, name: str) -> ArmState:
     return next(arm for arm in (await station.state()).arms if arm.arm == name)
 
@@ -83,7 +87,7 @@ async def move_pair(
     if isinstance(result.phase, ActionSequenceStopped) and isinstance(
         result.phase.failure, AdmissionFailure
     ):
-        raise RuntimeError(f"{step}: {result.phase.failure.detail}")
+        raise ClearanceRefused(f"{step}: {result.phase.failure.detail}")
     if not isinstance(result.phase, ActionSequenceCompleted):
         raise RuntimeError(f"{step}: {result.phase}")
     for record in result.steps[0]:

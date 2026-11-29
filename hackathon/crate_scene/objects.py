@@ -91,7 +91,7 @@ def _add_block(spec: mujoco.MjSpec, block: BlockPlacement) -> None:
     body = spec.worldbody.add_body(
         name=block.name,
         pos=[block.x, block.y, block.z],
-        quat=_yaw_quaternion(block.yaw_radians),
+        quat=block.quaternion,
     )
     body.add_freejoint(name=block.name)
     body.add_geom(
@@ -99,7 +99,11 @@ def _add_block(spec: mujoco.MjSpec, block: BlockPlacement) -> None:
         type=BOX,
         size=[side / 2 for side in block.size_meters],
         rgba=block.rgba,
-        density=WOOD_DENSITY,
+        density=(
+            WOOD_DENSITY
+            if block.mass_kg is None
+            else block.mass_kg / math.prod(block.size_meters)
+        ),
     )
 
 

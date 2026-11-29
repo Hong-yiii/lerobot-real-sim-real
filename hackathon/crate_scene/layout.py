@@ -65,6 +65,7 @@ class ArmSpec(_Strict):
 class BlockSpec(_Strict):
     name: Annotated[str, Field(pattern=r"^[A-Za-z0-9_]+$")]
     size_cm: tuple[Positive, Positive, Positive]
+    mass_g: Positive | None = None
     rgba: tuple[Fraction, Fraction, Fraction, Fraction]
 
 

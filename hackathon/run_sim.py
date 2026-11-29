@@ -47,6 +47,7 @@ def prepare_scene(
     *,
     expose_crate_poses: bool = False,
     camera_right_inward_cm: float = 0,
+    bar_on_edge: bool = False,
 ) -> Scene:
     if name == "table":
         return Scene(
@@ -94,6 +95,7 @@ def prepare_scene(
             *seed_arguments,
             *state_arguments,
             *shift_arguments,
+            *(["--bar-on-edge"] if bar_on_edge else []),
         ],
         state_file,
     )
@@ -401,6 +403,11 @@ def main() -> int:
         action="store_true",
         help="Record all three views to rollout.mp4 using ffmpeg.",
     )
+    parser.add_argument(
+        "--bar-on-edge",
+        action="store_true",
+        help="Spawn the crate bar on its narrow long face.",
+    )
     parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
     skills = parser.add_mutually_exclusive_group()
     skills.add_argument(
@@ -437,8 +444,8 @@ def main() -> int:
         parser.error("--allow-pick-place requires --scene crate --seed 7")
     if args.expose_crate_poses and args.scene != "crate":
         parser.error("--expose-crate-poses requires --scene crate")
-    if args.camera_right_inward_cm and args.scene != "crate":
-        parser.error("--camera-right-inward-cm requires --scene crate")
+    if (args.camera_right_inward_cm or args.bar_on_edge) and args.scene != "crate":
+        parser.error("Crate layout overrides require --scene crate")
     candidate = args.candidate
     if candidate[:1] == ["--"]:
         candidate = candidate[1:]
@@ -477,6 +484,7 @@ def main() -> int:
                 args.result_path,
                 expose_crate_poses=args.expose_crate_poses or args.allow_pick_place,
                 camera_right_inward_cm=args.camera_right_inward_cm,
+                bar_on_edge=args.bar_on_edge,
                 record_rollout=args.record_rollout,
             )
     except KeyboardInterrupt:
@@ -496,6 +504,7 @@ def run_in_workspace(
     *,
     expose_crate_poses: bool = False,
     camera_right_inward_cm: float = 0,
+    bar_on_edge: bool = False,
     record_rollout: bool = False,
 ) -> int:
     with tempfile.TemporaryDirectory(prefix="rua-", dir="/tmp") as directory:
@@ -510,6 +519,7 @@ def run_in_workspace(
                 seed,
                 expose_crate_poses=expose_crate_poses,
                 camera_right_inward_cm=camera_right_inward_cm,
+                bar_on_edge=bar_on_edge,
             )
             run = run_sim(
                 candidate,

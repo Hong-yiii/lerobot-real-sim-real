@@ -225,6 +225,70 @@ retains its base yaw, crate, camera and table. The unshifted fixture is the
 default. `--stage-xy`, `--stage-yaw`, `--reach`, `--receiver-reach` and
 `--offset` steer the rendezvous and the two grasps.
 
+### Compare adaptive airpass tools
+
+The adaptive candidate reads the bar’s observed pose and previews a near-center
+pick for the right arm. It uses the held bar pose to search for a rendezvous
+both arms can reach and checks the approach with Rua’s grouped-motion guard.
+The receiver must establish a separate two-sided pinch above the table before
+the right arm opens. A verified carry proceeds to a measured crate placement.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate_airpass.py \
+  --seed 4 --output runs/adaptive-airpass-seed4
+```
+
+The evaluation uses a 7 cm inward shift and compares four variants at one
+spawn. Omit `--seed` to draw a fresh spawn for the comparison. The output
+includes `index.html`, four rollout recordings and a JSON record for each trial.
+
+| Variant | Receiver approach |
+| --- | --- |
+| `fixed-down` | Vertical approach to the target predicted by the rendezvous planner |
+| `tracked-down` | Vertical approach recalculated from the measured bar pose |
+| `tracked-tilt` | Approach angle from Rua’s IK, with the target updated from the measured pose |
+| `model-trim` | GPT-6.2 Sol reviews the available camera frames and chooses from bounded, reach-checked corrections |
+
+The model variant uses Codex sign-in. The host checks clearance before moving
+and records a refused approach as a trial outcome.
+
+### Try a tabletop-to-crate airpass
+
+The right arm picks the 10 × 3 × 1.2 cm, 10 g bar near its center from the
+seeded tabletop spawn.
+After lifting, it measures the bar in its gripper and previews poses that yaw,
+roll, and tilt the bar into reach of the left arm. The left arm remeasures the
+presented bar and closes across the upward- and downward-facing surfaces at
+the free end.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 4 --camera-right-inward-cm 7 --expose-crate-poses \
+  --sim-slots 4 --candidate-timeout 185 --record-rollout \
+  -- python hackathon/run_opposed_handoff.py
+```
+
+Each Rua sequence step addresses one arm. The right arm holds still while
+the left arm approaches. Before releasing, the candidate checks that the two
+grippers hold separate points on the same top and bottom faces. It verifies
+that the left arm can carry the bar on its own before attempting the crate
+drop, and rechecks the bar's measured margins
+over the crate before opening the left jaw. The final check requires the
+bar to settle on the crate floor.
+
+Use `--end-on` to restrict the receiver to approaches along the bar.
+For transfer comparisons, `--pickup-distance` sets the preferred pickup offset.
+`--receiver-grip-distance` sets the target distance from the bar's center and
+`--receiver-pad-offset` shifts it along the jaw closing axis, both in metres.
+`--pitch-deg` sets the preferred bar pitch. The result records the seeded
+spawn, measured presentation yaw and pitch, and completed phase.
+
+For a paired starting-face trial, keep the seed and base shift fixed. Add
+`--bar-on-edge` before the candidate separator to rest the bar on its
+10 × 1.2 cm face. The pickup uses the observed face orientation and bar
+dimensions. Use `--receiver-pad-offset 0.012` after the candidate path for the
+narrower pinch.
+
 ### Compare four recorded runs
 
 An evaluation with `--jobs 4` records the external camera, both wrist cameras
