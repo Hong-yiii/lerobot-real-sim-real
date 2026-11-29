@@ -202,4 +202,5 @@ dev = [
     "ty",
     "psutil>=7.2.2",
     "pytest-xdist>=3.8",
+    "hypothesis>=6.170.17",
 ]
