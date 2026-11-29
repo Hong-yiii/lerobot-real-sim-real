@@ -67,6 +67,7 @@ def main(
     outcome_path: Path | None = None,
     state_path: Path | None = None,
     camera_right_inward_cm: float = 0,
+    bar_on_edge: bool = False,
 ) -> None:
     # WHY: The harness stops the simulator with SIGTERM; unwind so the outcome is written.
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
@@ -84,6 +85,7 @@ def main(
         layout_file.blocks,
         np.random.default_rng(seed),
         socket_directory / "crate-environment.xml",
+        bar_on_edge=bar_on_edge,
     )
     print(f"Block seed {seed}", flush=True)
     for block in blocks:

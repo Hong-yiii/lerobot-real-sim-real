@@ -67,6 +67,10 @@ def require_completion(result: CommandResult, step: str) -> None:
         raise RuntimeError(f"{step}: {result.outcome}: {result.detail}")
 
 
+def block_corners(dimensions_cm: tuple[float, float, float]) -> np.ndarray:
+    return np.array(list(product((-1, 1), repeat=3))) * (np.array(dimensions_cm) / 200)
+
+
 class CrateTransfer:
     def __init__(
         self,
@@ -94,9 +98,7 @@ class CrateTransfer:
         dimensions = next(
             item.size_cm for item in fixture.blocks.items if item.name == block
         )
-        self.corners = np.array(list(product((-1, 1), repeat=3))) * (
-            np.array(dimensions) / 200
-        )
+        self.corners = block_corners(dimensions)
         body = self.sample()["bodies"][block]
         x, y, self.start_z = body["position_m"]
         rotation = np.array(body["rotation"]).reshape(3, 3)

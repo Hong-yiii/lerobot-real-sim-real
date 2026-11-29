@@ -32,7 +32,7 @@ from hebbian_rua.client.contract.station_api import (
     ProjectedPose,
     QuaternionOrientation,
 )
-from hebbian_rua.client.station_client import Lease, StationClient
+from hebbian_rua.client.station_client import Arm, Lease, StationClient
 from hebbian_rua.client.station_types import CameraUnavailable
 
 MIN_CLEARANCE = 0.008
@@ -117,12 +117,12 @@ def hover(target: Target) -> Target:
 
 
 async def preview_many(
-    arm: CrateTransfer,
+    observer: Arm,
     targets: list[Target],
 ) -> list[ProjectedPose | None]:
     solutions = []
     for start in range(0, len(targets), 16):
-        batch = await arm.observer.preview_poses(
+        batch = await observer.preview_poses(
             [
                 PosePreviewCandidate(
                     id=str(uuid4()),
@@ -205,7 +205,9 @@ async def plan_rendezvous(
             (0.052, 0.064, 0.078, 0.092),
         )
     ]
-    natural = await preview_many(donor, [Target(point, None) for point in points])
+    natural = await preview_many(
+        donor.observer, [Target(point, None) for point in points]
+    )
     requests = []
     for point, projected in zip(points, natural, strict=True):
         requests.append(
@@ -223,7 +225,7 @@ async def plan_rendezvous(
                     )
                 )
     options = []
-    for pose in await preview_many(donor, requests):
+    for pose in await preview_many(donor.observer, requests):
         if pose is None:
             continue
         frame = rotation(pose.quaternion)
@@ -255,7 +257,7 @@ async def plan_rendezvous(
     targets = [
         target for plan in ranked for target in (plan.receiver, hover(plan.receiver))
     ]
-    projections = await preview_many(receiver, targets)
+    projections = await preview_many(receiver.observer, targets)
     donor.event(
         "preview_rendezvous",
         rough_options=len(options),
@@ -383,7 +385,7 @@ async def rank_model_options(
             target = await measured_target(option)
         except RuntimeError:
             continue
-        if all(await preview_many(receiver, [target, hover(target)])):
+        if all(await preview_many(receiver.observer, [target, hover(target)])):
             offered.append({**option, "id": index, "target_m": target.position})
     if not offered:
         raise RuntimeError("No reachable correction to offer the model")
@@ -638,7 +640,9 @@ async def carry_received_bar(station: StationClient, receiver: CrateTransfer) ->
     raise RuntimeError("No reachable carry waypoint preserves the receiver grasp")
 
 
-async def place_received_bar(station: StationClient, receiver: CrateTransfer) -> None:
+async def preview_bar_drop(
+    station: StationClient, receiver: CrateTransfer, *, centering_weight: float = 4.0
+) -> ProjectedPose:
     tool = (await arm_state(station, "left")).tool
     if tool is None:
         raise RuntimeError("Left tool pose unavailable for placement")
@@ -656,7 +660,9 @@ async def place_received_bar(station: StationClient, receiver: CrateTransfer) ->
             (0.05, 0.08, 0.105, 0.12), (-0.035, 0, 0.035), (0.137, 0.155, 0.177)
         )
     ]
-    positions = await preview_many(receiver, [Target(point, None) for point in points])
+    positions = await preview_many(
+        receiver.observer, [Target(point, None) for point in points]
+    )
     targets = []
     for point, pose in zip(points, positions, strict=True):
         targets.append(Target(point, QuaternionOrientation(quaternion=tool.quaternion)))
@@ -672,7 +678,7 @@ async def place_received_bar(station: StationClient, receiver: CrateTransfer) ->
                     )
                 )
     placements = []
-    for pose in await preview_many(receiver, targets):
+    for pose in await preview_many(receiver.observer, targets):
         if pose is None:
             continue
         rotation_at_drop = rotation(pose.quaternion)
@@ -686,15 +692,19 @@ async def place_received_bar(station: StationClient, receiver: CrateTransfer) ->
             receiver.inside_walls(corners)
             and corners[:, 2].min() > receiver.rim + 0.006
         ):
-            score = np.linalg.norm(rotation_at_drop - frame) + 4 * np.linalg.norm(
-                corners[:, :2].mean(axis=0)
-            )
+            score = np.linalg.norm(
+                rotation_at_drop - frame
+            ) + centering_weight * np.linalg.norm(corners[:, :2].mean(axis=0))
             placements.append((float(score), pose))
     if not placements:
         raise RuntimeError(
             "No projected drop has all bar corners above the crate opening"
         )
-    _, pose = min(placements, key=lambda option: option[0])
+    return min(placements, key=lambda option: option[0])[1]
+
+
+async def place_received_bar(station: StationClient, receiver: CrateTransfer) -> None:
+    pose = await preview_bar_drop(station, receiver)
     receiver.event("move_over_crate", target_m=pose.position)
     require_completion(
         await receiver.arm.move_to_joints(pose.joints, max_joint_speed=0.24),

@@ -252,6 +252,62 @@ includes `index.html`, four rollout recordings and a JSON record for each trial.
 The model variant uses Codex sign-in. The host checks clearance before moving
 and records a refused approach as a trial outcome.
 
+### Try a tabletop-to-crate airpass
+
+The right arm picks the 10 × 3 × 1.2 cm, 10 g bar near its center from the
+seeded tabletop spawn.
+After lifting, it measures the bar in its gripper and previews poses that yaw,
+roll, and tilt the bar into reach of the left arm. The left arm remeasures the
+presented bar and closes across the upward- and downward-facing surfaces at
+the free end.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
+  --scene crate --seed 7 --camera-right-inward-cm 7 --bar-on-edge \
+  --expose-crate-poses \
+  --sim-slots 4 --candidate-timeout 185 --record-rollout \
+  -- python hackathon/run_opposed_handoff.py --receiver-pad-offset 0.012
+```
+
+Each Rua sequence step addresses one arm. The right arm holds still while
+the left arm approaches. Before releasing, the candidate checks that the two
+grippers hold separate points on the same top and bottom faces. It verifies
+that the left arm can carry the bar on its own before attempting the crate
+drop, and rechecks the bar's measured margins
+over the crate before opening the left jaw. The final check requires the
+bar to settle on the crate floor.
+
+Use `--end-on` to restrict the receiver to approaches along the bar.
+For transfer comparisons, `--pickup-distance` sets the preferred pickup offset.
+`--receiver-grip-distance` sets the target distance from the bar's center and
+`--receiver-pad-offset` shifts it along the jaw closing axis, both in metres.
+`--pitch-deg` sets the preferred bar pitch. The result records the seeded
+spawn, measured presentation yaw and pitch, and completed phase.
+
+For a paired starting-face trial, keep the seed and base shift fixed. Use
+`--bar-on-edge` before the candidate separator to rest the bar on its
+10 × 1.2 cm face. The pickup uses the observed face orientation and bar
+dimensions. Use `--receiver-pad-offset 0.012` after the candidate path for the
+narrower pinch.
+
+### Preview the pickup on the real table
+
+Start both real Rua stations with their table-frame profiles. Use a scene
+JSON with the measured tabletop bar pose in the format of
+`hackathon/real_scene/seed7.json`. The preview returns the right-arm hover
+and pinch positions without powering the arms or taking a motion lease.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/run_real.py \
+  --scene /path/to/measured-scene.json \
+  -- python hackathon/run_opposed_handoff.py --preview-pickup
+```
+
+The full airpass uses live six-dimensional bar and crate poses and verified
+grasp contacts. The real launcher's static scene file supplies the pickup
+preview. A live hardware observation source is required for an automatic
+handoff.
+
 ### Compare four recorded runs
 
 An evaluation with `--jobs 4` records the external camera, both wrist cameras
