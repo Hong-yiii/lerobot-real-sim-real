@@ -86,7 +86,7 @@ def prepare_scene(
 
 
 @contextmanager
-def simulator_slot() -> Generator[int]:
+def simulator_slot(limit: int = SIM_SLOTS) -> Generator[int]:
     git_directory = subprocess.check_output(
         [
             "git",
@@ -102,7 +102,7 @@ def simulator_slot() -> Generator[int]:
     lock_dir.mkdir(exist_ok=True)
     waiting = False
     while True:
-        for slot in range(1, SIM_SLOTS + 1):
+        for slot in range(1, limit + 1):
             with (lock_dir / f"{slot}.lock").open("a") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -332,11 +332,26 @@ def handle_sigterm(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
+def positive_integer(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run a candidate in a fresh, isolated bimanual MuJoCo station."
     )
-    parser.add_argument("--startup-timeout", type=int, default=90, metavar="SECONDS")
+    parser.add_argument(
+        "--startup-timeout", type=positive_integer, default=90, metavar="SECONDS"
+    )
+    parser.add_argument(
+        "--sim-slots",
+        type=positive_integer,
+        default=SIM_SLOTS,
+        help="Number of shared simulator slots this launch may use",
+    )
     parser.add_argument("--scene", choices=("table", "crate"), default="table")
     parser.add_argument(
         "--seed", type=int, help="Block placement seed for the crate scene"
@@ -371,8 +386,6 @@ def main() -> int:
     )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.startup_timeout < 1:
-        parser.error("--startup-timeout must be positive")
     if not STATION_BINARY.is_file():
         parser.error("Run hackathon/setup.sh and launch with the MuJoCo uv project")
     if args.allow_pick_place and (args.scene, args.seed) != ("crate", 7):
@@ -402,8 +415,12 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, handle_sigterm)
     try:
-        with simulator_slot() as slot:
-            print(f"Rua simulator slot {slot}/{SIM_SLOTS}", file=sys.stderr, flush=True)
+        with simulator_slot(args.sim_slots) as slot:
+            print(
+                f"Rua simulator slot {slot}/{args.sim_slots}",
+                file=sys.stderr,
+                flush=True,
+            )
             return run_in_workspace(
                 candidate,
                 args.startup_timeout,

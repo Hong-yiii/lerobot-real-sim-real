@@ -36,7 +36,8 @@ block reset. See the [crate scene guide](crate_scene/README.md).
 ## Score a candidate on the crate scene
 
 `evaluate.py` runs a candidate once per reset, each in a fresh isolated run, and
-scores the scene from simulator ground truth, which the candidate never sees. A
+scores the scene from simulator ground truth. The standard candidate interface
+provides camera and station observations. A
 trial is **clean** when all three blocks end in the crate, none leaves the table,
 and the arms never touch.
 
@@ -44,6 +45,23 @@ and the arms never touch.
 uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
   --resets tuning --label my-hypothesis --timeout 300 -- python my_candidate.py
 ```
+
+Pass `--jobs 4` to run four resets concurrently. Use `--sim-slots 2` with
+`--jobs 4` if several jobs should queue for two shared slots. Evaluations record
+the worker count, slot limit, wall time and candidate exits alongside the scene
+score. Trials appear in reset order in the saved record.
+
+Score the calibrated Rua script with the live pose input it requires.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate.py \
+  --resets tuning --label rua-baseline --jobs 2 --expose-crate-poses \
+  -- python hackathon/pick_place.py --all
+```
+
+The calibrated script only runs on seed 7. Other resets produce a candidate
+exit and still receive a scene score. Omit `--expose-crate-poses` for standard
+candidate comparisons with an observation-only scene interface.
 
 - Resets are fixed seeds in [`crate_scene/resets.toml`](crate_scene/resets.toml):
   10 `tuning` resets for iterating and 20 `heldout` resets for comparing a
@@ -76,8 +94,9 @@ the seed, simulation time and inter-arm contact count. The normal evaluator
 runs candidates without this snapshot.
 Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
-Two sandbox runs can be active across linked Git worktrees. Further launches
-wait for a slot before starting a station.
+Two sandbox runs can be active by default across linked Git worktrees. Further
+launches wait for a slot before starting a station. Pass `--sim-slots N`
+before the candidate command to use a larger shared slot pool deliberately.
 
 For Python task tools under `hackathon/`, use
 `from rua_sandbox import connect_sandbox` and
