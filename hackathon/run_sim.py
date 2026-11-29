@@ -1,25 +1,60 @@
 import argparse
+import fcntl
+import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
+
+from rua_sandbox import ARMS, PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "examples/mujoco_sim"
 STATION_BINARY = Path(sys.executable).with_name("rua")
 STATION_ADDRESS = re.compile(r"^HTTP on (http://127\.0\.0\.1:[1-9]\d*)$", re.MULTILINE)
-PROFILE = "so101-bimanual-mujoco"
-ARMS = ("left", "right")
+SIM_SLOTS = 2
+
+
+@contextmanager
+def simulator_slot() -> Generator[int]:
+    git_directory = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        text=True,
+    ).strip()
+    lock_dir = Path(git_directory) / "rua-simulator-slots"
+    lock_dir.mkdir(exist_ok=True)
+    waiting = False
+    while True:
+        for slot in range(1, SIM_SLOTS + 1):
+            with (lock_dir / f"{slot}.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield slot
+                return
+        if not waiting:
+            print("Waiting for a Rua simulator slot", file=sys.stderr, flush=True)
+            waiting = True
+        time.sleep(0.2)
 
 
 def wait_for[T](
@@ -174,6 +209,12 @@ def main() -> int:
         description="Run a candidate in a fresh, isolated bimanual MuJoCo station."
     )
     parser.add_argument("--startup-timeout", type=int, default=90, metavar="SECONDS")
+    parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
+    parser.add_argument(
+        "--allow-readiness-motion",
+        action="store_true",
+        help="Allow the agent to request the fixed simulated readiness move",
+    )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.startup_timeout < 1:
@@ -183,18 +224,41 @@ def main() -> int:
     candidate = args.candidate
     if candidate[:1] == ["--"]:
         candidate = candidate[1:]
-    if not candidate:
+    if args.intent is not None:
+        if not args.intent.strip() or candidate:
+            parser.error(
+                "--intent requires a nonempty prompt and cannot be combined with a command"
+            )
+        if importlib.util.find_spec("mcp") is None or shutil.which("codex") is None:
+            parser.error("Install Codex and run with uv --extra agent to use --intent")
+        candidate = [sys.executable, str(ROOT / "hackathon/run_agent.py")]
+        if args.allow_readiness_motion:
+            candidate.append("--allow-readiness-motion")
+        candidate.extend(["--", args.intent])
+    elif args.allow_readiness_motion:
+        parser.error("--allow-readiness-motion requires --intent")
+    elif not candidate:
         candidate = [sys.executable, str(ROOT / "hackathon/smoke.py")]
 
     signal.signal(signal.SIGTERM, handle_sigterm)
+    try:
+        with simulator_slot() as slot:
+            print(f"Rua simulator slot {slot}/{SIM_SLOTS}", file=sys.stderr, flush=True)
+            return run_in_workspace(candidate, args.startup_timeout)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def run_in_workspace(candidate: list[str], startup_timeout: int) -> int:
     with tempfile.TemporaryDirectory(prefix="rua-", dir="/tmp") as directory:
         work = Path(directory)
         logs = ROOT / "runs/mujoco" / work.name
         logs.mkdir(parents=True)
         try:
-            return run_sim(candidate, args.startup_timeout, work, logs)
-        except KeyboardInterrupt:
-            return 130
+            return run_sim(candidate, startup_timeout, work, logs)
         except (OSError, RuntimeError, ValueError) as error:
             print(f"{error}\nLogs {logs}", file=sys.stderr)
             return 1

@@ -1,0 +1,190 @@
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP, Image
+from mcp.types import TextContent, ToolAnnotations
+from rua_sandbox import connect_sandbox
+from smoke import CAMERAS, check_motion
+
+MODEL = "gpt-6.2-sol"
+SERVICE_TIER = "fast"
+READY_SKILL = "bimanual_readiness"
+
+
+def serve(station_url: str, audit: Path) -> None:
+    os.environ["HEBBIAN_STATION_URL"] = station_url
+    server = FastMCP("Rua bimanual MuJoCo")
+    observed = False
+    requested = False
+
+    def record(name: str, result: object) -> None:
+        with audit.open("a") as log:
+            print(json.dumps({"tool": name, "result": result}), file=log)
+
+    @server.tool(
+        description="Read both simulated arms and available objects, with an overview image. Call before requesting a skill.",
+        annotations=ToolAnnotations(readOnlyHint=True),
+        structured_output=False,
+    )
+    async def observe_scene() -> list[TextContent | Image]:
+        nonlocal observed
+        async with asyncio.timeout(8), connect_sandbox() as station:
+            state = await station.state()
+            report = {
+                "fixture": state.robot,
+                "movable_objects": [],
+                "arms": {
+                    arm.arm: {
+                        "mode": arm.mode.value,
+                        "joints_rad": arm.measured_joints,
+                        "tool_position_m": arm.tool.position if arm.tool else None,
+                    }
+                    for arm in state.arms
+                },
+            }
+            frame = await station.camera_jpeg("sim_overview")
+        observed = True
+        record("observe_scene", report)
+        return [
+            TextContent(type="text", text=json.dumps(report)),
+            Image(data=frame.jpeg, format="jpeg"),
+        ]
+
+    @server.tool(
+        description="Propose the fixed bimanual readiness check to the host. Does not move the arms. Use only when the requested intent calls for readiness or a small coordinated move.",
+        annotations=ToolAnnotations(readOnlyHint=True),
+    )
+    def request_bimanual_readiness() -> dict[str, str]:
+        nonlocal requested
+        if not observed or requested:
+            raise RuntimeError(
+                "Observe the scene first and request at most one readiness check"
+            )
+        requested = True
+        proposal = {"skill": READY_SKILL}
+        record("request_bimanual_readiness", proposal)
+        return proposal
+
+    server.run(transport="stdio")
+
+
+def run_agent(intent: str, allow_readiness_motion: bool) -> None:
+    station_url = os.environ["HEBBIAN_STATION_URL"]
+    run_dir = Path(os.environ["RUA_RUN_DIR"])
+    audit = run_dir / "tool-calls.jsonl"
+    last_message = run_dir / "agent-answer.txt"
+    scope = (
+        "The host has authorized the fixed simulated readiness check."
+        if allow_readiness_motion
+        else "This run is observation-only."
+    )
+    prompt = (
+        "Use the Rua MCP tools for the simulated scene. Observe the scene first. "
+        f"{scope} Request a readiness check only when it is authorized and explicitly requested. "
+        "If a requested task needs a missing object or skill, report what is missing. "
+        "Describe proposed skills as requests. User intent: " + json.dumps(intent)
+    )
+    settings = {
+        "service_tier": SERVICE_TIER,
+        "model_reasoning_effort": "low",
+        "web_search": "disabled",
+        "mcp_servers.rua.command": sys.executable,
+        "mcp_servers.rua.args": [
+            str(Path(__file__).resolve()),
+            "--serve",
+            station_url,
+            str(audit),
+        ],
+        "mcp_servers.rua.required": True,
+    }
+    if not allow_readiness_motion:
+        settings["mcp_servers.rua.enabled_tools"] = ["observe_scene"]
+    command = [
+        "codex",
+        "exec",
+        "--ignore-user-config",
+        "--ephemeral",
+        "--sandbox",
+        "read-only",
+        "--disable",
+        "shell_tool",
+        "--disable",
+        "unified_exec",
+        "--color",
+        "never",
+        "--json",
+        "--output-last-message",
+        str(last_message),
+        "--model",
+        MODEL,
+    ]
+    for key, value in settings.items():
+        command.extend(["-c", f"{key}={json.dumps(value)}"])
+    command.append("-")
+
+    auth_env = os.environ.copy()
+    for key in ("OPENAI_API_KEY", "CODEX_API_KEY"):
+        auth_env.pop(key, None)
+    with (
+        (run_dir / "codex-events.jsonl").open("w") as events,
+        (run_dir / "codex.log").open("w") as errors,
+    ):
+        subprocess.run(
+            command,
+            input=prompt,
+            text=True,
+            env=auth_env,
+            stdout=events,
+            stderr=errors,
+            timeout=90,
+            check=True,
+        )
+    calls = (
+        [json.loads(line) for line in audit.read_text().splitlines()]
+        if audit.is_file()
+        else []
+    )
+    if not calls or calls[0]["tool"] != "observe_scene":
+        raise RuntimeError("The agent did not observe the Rua sandbox")
+    proposals = [
+        call["result"] for call in calls if call["tool"] == "request_bimanual_readiness"
+    ]
+    execution: dict[str, object] = {"status": "no_motion"}
+    if proposals:
+        if not allow_readiness_motion or proposals != [{"skill": READY_SKILL}]:
+            raise RuntimeError("Unexpected skill request")
+        execution = {
+            "status": "verified",
+            "pan_delta_rad": asyncio.run(asyncio.wait_for(check_motion(), timeout=30)),
+            "valid_camera_frames": len(CAMERAS),
+        }
+    summary = json.dumps(
+        {
+            "intent": intent,
+            "model": MODEL,
+            "service_tier_requested": SERVICE_TIER,
+            "agent_answer": last_message.read_text().strip(),
+            "tool_calls": calls,
+            "execution": execution,
+        }
+    )
+    (run_dir / "agent-result.json").write_text(summary + "\n")
+    print(summary)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--serve"]:
+        serve(sys.argv[2], Path(sys.argv[3]))
+    else:
+        parser = argparse.ArgumentParser(
+            description="Run an agent inside the Rua sandbox"
+        )
+        parser.add_argument("--allow-readiness-motion", action="store_true")
+        parser.add_argument("intent")
+        args = parser.parse_args()
+        run_agent(args.intent, args.allow_readiness_motion)

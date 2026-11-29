@@ -1,7 +1,7 @@
-# Bimanual Rua experiments
+# Bimanual Rua sandbox
 
-The experiment harness uses the released Rua station and a single MuJoCo
-scene containing two simulated SO-101 arms. The checked-in Python version,
+Use Rua as the default execution layer for bimanual experiments. The sandbox
+runs the released Rua station and one MuJoCo scene with two simulated SO-101 arms. The checked-in Python version,
 lockfile and robot asset pins define the environment. See the
 [project goals](../GOALS.md) for milestones and how to compare changes.
 
@@ -39,6 +39,15 @@ the candidate and stops the services when the candidate exits. The candidate
 inherits `HEBBIAN_STATION_URL` and `HEBBIAN_MEDIA_SERVER` for the station SDK and
 CLI, and `RUA_RUN_DIR` for outputs. Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
+Two sandbox runs can be active across linked Git worktrees. Further launches
+wait for a slot before starting a station.
+
+For Python task tools under `hackathon/`, use
+`from rua_sandbox import connect_sandbox` and
+`async with connect_sandbox() as station` to get the native
+`StationClient` for this fixture. It verifies the simulator profile
+and both arm names. Use Rua's [state, cameras, leases and action sequences](../docs/write-your-own-loop.md)
+as the building blocks for task-specific skills.
 
 Start each hypothesis from the same agreed baseline commit. From a fresh
 checkout, this creates a worktree at the commit you just cloned.
@@ -51,12 +60,39 @@ cd ../lerobot-rua-approach
 
 On `x1-dev`, three prepared checkouts are available at
 `~/worktrees/lerobot-rua-exp-1`, `~/worktrees/lerobot-rua-exp-2`, and
-`~/worktrees/lerobot-rua-exp-3`. Start with at most two live simulator runs
-on that VM.
+`~/worktrees/lerobot-rua-exp-3`. The two-slot limit is shared by worktrees
+running this version of the launcher.
 
 The runner uses the released native binaries and the fixture from the current
 checkout. A change to Rua's station or SDK source needs the separate
 [source build workflow](../docs/install-from-source.md).
+
+## Run an intent through the agent
+
+Use an installed Codex CLI signed in with ChatGPT. The optional `agent`
+extra selects the locked MCP dependency. The runner requests GPT-6.2 Sol
+with Fast and uses the CLI's saved sign-in.
+
+```sh
+uv run --project examples/mujoco_sim --locked --extra agent \
+  python hackathon/run_sim.py --intent 'Describe the scene and both arms.'
+```
+
+The agent tools read station state, capture the overview image and propose
+the fixed readiness skill. Intent runs are observation-only by default.
+Pass `--allow-readiness-motion` with an explicit readiness request to let the
+host run the same coordinated move as the smoke check. The fixture contains
+the arms and table. Object skills will be built against the delivered scene.
+
+```sh
+uv run --project examples/mujoco_sim --locked --extra agent \
+  python hackathon/run_sim.py --allow-readiness-motion \
+  --intent 'Move both arms a little together and check readiness.'
+```
+
+Read the measured outcome in `execution` in the terminal output or in
+`agent-result.json` in the run directory. That directory also contains the
+agent event stream and tool-call log.
 
 ## Replay the timing experiment
 
@@ -70,9 +106,7 @@ uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py -- pyt
 uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py -- python hackathon/timing.py held-2 0.25
 ```
 
-Use the shared two-slot launcher in place of the outer command during parallel
-experiments on `x1-dev`. Available cases are `tune-1` through `tune-3` and
-`held-1` through `held-3`.
+Available cases are `tune-1` through `tune-3` and `held-1` through `held-3`.
 
 Across three held-out pairs, median controller duration fell from 1.484 to
 1.074 seconds. Median paired savings were 27.6%. Both speeds completed all
