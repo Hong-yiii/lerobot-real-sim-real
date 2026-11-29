@@ -270,7 +270,7 @@ def verify_exchange(arm: CrateTransfer, face: int) -> dict[str, float]:
 async def drop_received_bar(
     sequence: SequentialHandoff, receiver: CrateTransfer, face: int
 ) -> None:
-    for attempt in range(3):
+    for attempt in range(4):
         sample = receiver.sample()
         if pinch(sample, "left", face) is None:
             raise RuntimeError("The receiver lost the bar during crate placement")
@@ -285,7 +285,7 @@ async def drop_received_bar(
         )
         if margin > 0.003 and rim_clearance > 0.006:
             break
-        if attempt == 2:
+        if attempt == 3:
             raise RuntimeError("The measured bar stayed outside the crate release zone")
         pose = await preview_bar_drop(sequence.station, receiver, centering_weight=9.0)
         await sequence.move(receiver, "align_crate_drop", pose, 0.18)
@@ -378,6 +378,7 @@ async def try_transfer(
         seed=sample["seed"],
         spawn_m=center.tolist(),
         spawn_clearance_m=clearance(donor, sample),
+        spawn_on_narrow_face=bool(abs(axes[2, 1]) > abs(axes[2, 2])),
         spawn_yaw_deg=math.degrees(math.atan2(axes[1, 0], axes[0, 0])),
     )
     pick = await plan_pick(

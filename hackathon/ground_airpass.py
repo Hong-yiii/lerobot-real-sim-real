@@ -67,7 +67,9 @@ async def plan_pick(
     donor: CrateTransfer, sample: dict, base_xy: np.ndarray, preferred: float
 ) -> TablePick:
     center, axes = bar_pose(sample)
-    axis, side = axes[:, 0], axes[:, 1]
+    up = 1 + int(abs(axes[2, 2]) > abs(axes[2, 1]))
+    axis, side = axes[:, 0], axes[:, 3 - up]
+    half_width = float(donor.corners[:, 3 - up].max())
     near = 1 if (base_xy - center[:2]) @ axis[:2] > 0 else -1
     candidates = []
     for end, offset, sign, down_tilt in product(
@@ -76,7 +78,7 @@ async def plan_pick(
         (1, -1),
         (0.0, 0.14, -0.14),
     ):
-        target = center + end * offset * axis + sign * 0.017 * side
+        target = center + end * offset * axis + sign * (half_width - 0.003) * side
         target[2] = center[2] - 0.004
         toward = target[:2] - base_xy
         toward /= np.linalg.norm(toward)

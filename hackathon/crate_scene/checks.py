@@ -78,15 +78,11 @@ def move_blocks(
     for block in placements:
         joint = model.joint(block.name)
         address, velocity = int(joint.qposadr[0]), int(joint.dofadr[0])
-        half_yaw = block.yaw_radians / 2
         data.qpos[address : address + 7] = [
             block.x,
             block.y,
             block.z,
-            math.cos(half_yaw),
-            0.0,
-            0.0,
-            math.sin(half_yaw),
+            *block.quaternion,
         ]
         data.qvel[velocity : velocity + 6] = 0.0
     mujoco.mj_forward(model, data)
@@ -98,9 +94,11 @@ def build_crate_scene(
     blocks: BlocksSpec,
     rng: np.random.Generator,
     environment_path: Path,
+    *,
+    bar_on_edge: bool = False,
 ) -> tuple[mujoco.MjModel, mujoco.MjData, list[BlockPlacement]]:
     check_arms_match_layout(configs, layout)
-    placements = place_blocks(layout, blocks, rng)
+    placements = place_blocks(layout, blocks, rng, bar_on_edge=bar_on_edge)
     spec = scene_environment(layout, placements)
     spec.compile()
     environment_path.write_text(spec.to_xml())
@@ -120,7 +118,7 @@ def build_crate_scene(
         move_blocks(model, data, placements)
         if not arm_clearance_violations(model, data, list(configs), names):
             return model, data, placements
-        placements = place_blocks(layout, blocks, rng)
+        placements = place_blocks(layout, blocks, rng, bar_on_edge=bar_on_edge)
     raise PlacementImpossible(
         f"No block placement in {CLEAR_SCENE_ATTEMPTS} draws kept every block "
         f"{100 * ARM_CLEARANCE_METERS:.0f} cm from the arms. In layout.toml, widen "

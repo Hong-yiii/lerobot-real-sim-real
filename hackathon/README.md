@@ -282,6 +282,12 @@ For transfer comparisons, `--pickup-distance` sets the preferred pickup offset.
 `--pitch-deg` sets the preferred bar pitch. The result records the seeded
 spawn, measured presentation yaw and pitch, and completed phase.
 
+For a paired starting-face trial, keep the seed and base shift fixed. Add
+`--bar-on-edge` before the candidate separator to rest the bar on its
+12 × 3 cm face. The pickup uses the observed face orientation and bar
+dimensions. Use `--receiver-pad-offset 0.018` after the candidate path for the
+narrower pinch.
+
 ### Compare four recorded runs
 
 An evaluation with `--jobs 4` records the external camera, both wrist cameras

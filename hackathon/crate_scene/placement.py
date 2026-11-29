@@ -21,6 +21,13 @@ class BlockPlacement:
     y: float
     z: float
     yaw_radians: float
+    roll_radians: float = 0.0
+
+    @property
+    def quaternion(self) -> list[float]:
+        cy, sy = math.cos(self.yaw_radians / 2), math.sin(self.yaw_radians / 2)
+        cr, sr = math.cos(self.roll_radians / 2), math.sin(self.roll_radians / 2)
+        return [cy * cr, cy * sr, sy * sr, sy * cr]
 
 
 def footprint_radius(size_meters: tuple[float, float, float]) -> float:
@@ -41,7 +48,11 @@ def _clear_of_crate(
 
 
 def place_blocks(
-    layout: Layout, blocks: BlocksSpec, rng: np.random.Generator
+    layout: Layout,
+    blocks: BlocksSpec,
+    rng: np.random.Generator,
+    *,
+    bar_on_edge: bool = False,
 ) -> list[BlockPlacement]:
     reach_min, reach_max = blocks.reach_min_cm / 100, blocks.reach_max_cm / 100
     clearance = blocks.clearance_cm / 100
@@ -50,6 +61,7 @@ def place_blocks(
     for block in blocks.items:
         x_cm, y_cm, z_cm = block.size_cm
         size = (x_cm / 100, y_cm / 100, z_cm / 100)
+        on_edge = bar_on_edge and block.name == "bar"
         radius = footprint_radius(size)
         for _ in range(ATTEMPTS_PER_BLOCK):
             # WHY: Sample uniformly over the reachable annulus of a randomly chosen arm.
@@ -80,7 +92,16 @@ def place_blocks(
             ):
                 continue
             placed.append(
-                BlockPlacement(block.name, size, block.rgba, x, y, size[2] / 2, yaw)
+                BlockPlacement(
+                    block.name,
+                    size,
+                    block.rgba,
+                    x,
+                    y,
+                    size[1 if on_edge else 2] / 2,
+                    yaw,
+                    math.pi / 2 if on_edge else 0.0,
+                )
             )
             break
         else:

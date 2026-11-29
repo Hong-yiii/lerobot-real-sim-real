@@ -91,7 +91,7 @@ def _add_block(spec: mujoco.MjSpec, block: BlockPlacement) -> None:
     body = spec.worldbody.add_body(
         name=block.name,
         pos=[block.x, block.y, block.z],
-        quat=_yaw_quaternion(block.yaw_radians),
+        quat=block.quaternion,
     )
     body.add_freejoint(name=block.name)
     body.add_geom(
