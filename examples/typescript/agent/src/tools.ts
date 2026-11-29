@@ -1,3 +1,4 @@
+import type { ApiSchemas } from "hebbian-rua";
 import { z } from "zod";
 import type { ToolSpec } from "./providers/types.js";
 
@@ -111,9 +112,13 @@ const AGENT_INSTRUCTIONS = `update_plan stores a task plan and may accompany mot
 Each update replaces the whole plan. update_notes stores run-local notes and replaces
 the whole notes list. Call finish, alone in its turn, to report the task outcome.
 Operate the configured SO-101 using Cartesian targets and gripper actions.
-Pose targets are in the station world frame. In the standard SO-101 layout,
-+X is forward, +Y is left when facing +X, and +Z is up.
-Camera image directions depend on the camera pose.
+Pose targets use the station world frame. The named forward approach means
+world +X. Use the configured base directions below to convert arm-relative
+directions to world vectors. These directions apply to this run and take
+precedence over generic frame examples in the robot description.
+Camera directions depend on the camera pose. Establish the object's location
+from observations before choosing a grasp. Report missing pose information if
+the object or transfer target cannot be located.
 Choose the next useful action for the task. Preview answers a specific feasibility
 question without moving the arm. The loop supplies arm state and available camera
 images after action batches when the run continues. Observe can supply an additional
@@ -124,6 +129,28 @@ outside tolerance. Its completion detail describes the remaining error, which
 does not identify the cause on its own. Use the outcome and observations to
 decide whether to revise the target or finish.`;
 
-export function systemPrompt(robotContext: string): string {
-  return `Use the robot tools to carry out the task. You are operating in a supervised development workspace. Robot context: ${robotContext}\n\n${AGENT_INSTRUCTIONS}`;
+type ArmBasePose = ApiSchemas["StationState"]["arms"][number]["base_pose"];
+
+export function systemPrompt(
+  robotContext: string,
+  basePose?: ArmBasePose,
+): string {
+  const yaw = basePose?.yaw_radians ?? 0;
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const vector = (values: number[]) =>
+    JSON.stringify(values.map((value) => Number(value.toFixed(4))));
+  const origin = vector(
+    (basePose?.position_meters ?? [0, 0, 0]).map((value) => value * 1000),
+  );
+
+  return [
+    `Use the robot tools to carry out the task. You are operating in a supervised development workspace. Robot context: ${robotContext}`,
+    AGENT_INSTRUCTIONS,
+    basePose
+      ? `Configured arm base origin: ${origin} mm`
+      : "Default station arm base origin: [0,0,0] mm",
+    `Arm-local forward in station world coordinates: ${vector([cos, sin, 0])}`,
+    `Arm-local left in station world coordinates: ${vector([-sin, cos, 0])}`,
+  ].join("\n\n");
 }

@@ -41,6 +41,7 @@ interface ArmOptions {
   activeCommandId?: string;
   lastCommandId?: string;
   revision?: number;
+  basePose?: ApiSchemas["StationState"]["arms"][number]["base_pose"];
 }
 
 function armState(options: ArmOptions) {
@@ -49,6 +50,7 @@ function armState(options: ArmOptions) {
       ? commandRecord(options.activeCommandId)
       : null,
     arm: options.arm ?? "follower",
+    base_pose: options.basePose ?? null,
     commanded_joints: null,
     controller: "ik",
     fault: null,

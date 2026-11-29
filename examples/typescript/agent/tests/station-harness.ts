@@ -1,4 +1,4 @@
-import type { RobotToolCall, RobotToolResult } from "hebbian-rua";
+import type { ApiSchemas, RobotToolCall, RobotToolResult } from "hebbian-rua";
 import { vi } from "vitest";
 import {
   commandRecord,
@@ -25,6 +25,7 @@ export class ScriptedStation {
   armNames = ["follower"];
   revision = 0;
   armMode = "holding";
+  basePose: ApiSchemas["StationState"]["arms"][number]["base_pose"] = null;
   events: Record<string, unknown>[] = [];
   spans: WireSpan[] = [];
   commands: SentCommand[] = [];
@@ -62,6 +63,7 @@ export class ScriptedStation {
       this.armNames.map((arm) => ({
         arm,
         mode: this.armMode,
+        basePose: this.basePose,
         sampledAt: 1,
         revision: this.revision,
         ...(this.lastCommandId ? { lastCommandId: this.lastCommandId } : {}),

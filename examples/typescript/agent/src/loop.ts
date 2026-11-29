@@ -296,10 +296,13 @@ async function runLoop(
   const firstObservation: Observation = config.referenceImagesJpeg
     ? { ...first.observation, referenceImagesJpeg: config.referenceImagesJpeg }
     : first.observation;
+  const basePose = (await connection.state()).arms.find(
+    ({ arm }) => arm === config.arm,
+  )?.base_pose;
   const settings: ConversationSettings = {
     tracerProvider: environment.tracerProvider,
     model: config.model,
-    systemPrompt: systemPrompt(JSON.stringify(await robot.context())),
+    systemPrompt: systemPrompt(JSON.stringify(await robot.context()), basePose),
     tools: [
       ...robot.tools.map((tool) => ({
         name: tool.name,

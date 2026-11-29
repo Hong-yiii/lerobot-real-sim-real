@@ -45,24 +45,50 @@ async function runLoop(
   connection.start();
   const conversation = new ScriptedConversation(steps);
   const output: { line: string; requestsSent: number }[] = [];
+  let systemPrompt = "";
   try {
     const outcome = await station.run(
       drive(
         { ...config, ...overrides },
         { connection, stationUrl: "http://station" },
         {
-          openConversation: () => conversation,
+          openConversation: (_observation, settings) => {
+            systemPrompt = settings.systemPrompt;
+            return conversation;
+          },
           print: (line) =>
             output.push({ line, requestsSent: station.requests.length }),
           ...(signal ? { signal } : {}),
         },
       ),
     );
-    return { ...outcome, conversation, output };
+    return { ...outcome, conversation, output, systemPrompt };
   } finally {
     connection.close();
   }
 }
+
+test.each([
+  { yaw: Math.PI, forward: "[-1,0,0]", left: "[0,-1,0]" },
+  { yaw: -Math.PI / 2, forward: "[0,-1,0]", left: "[1,0,0]" },
+])(
+  "the viewer agent receives station-world directions for base yaw $yaw",
+  async ({ yaw, forward, left }) => {
+    station.basePose = { position_meters: [0.68, 0.13, 0], yaw_radians: yaw };
+    const result = await runLoop([turn(["finish", { reason: "no motion" }])]);
+
+    expect(result.systemPrompt).toContain(
+      "Configured arm base origin: [680,130,0] mm",
+    );
+    expect(result.systemPrompt).toContain(
+      `Arm-local forward in station world coordinates: ${forward}`,
+    );
+    expect(result.systemPrompt).toContain(
+      `Arm-local left in station world coordinates: ${left}`,
+    );
+    expect(station.commands).toHaveLength(0);
+  },
+);
 
 test("Claude request telemetry is parented to the model turn without model content", async () => {
   vi.stubEnv("ANTHROPIC_BASE_URL", "http://claude.test");

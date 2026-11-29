@@ -2,15 +2,16 @@
 description = """\
 SO-101: each arm has five arm joints (shoulder_pan, shoulder_lift,
 elbow_flex, wrist_flex, wrist_roll) and a gripper with one fixed and one
-swinging jaw. Arm names are in the state; a pair stands side by side, both
-facing world +X. Tool poses are URDF gripper_frame_link frames near the jaw
+swinging jaw. Arm names and configured base poses are in the station state.
+Tool poses are URDF gripper_frame_link frames near the jaw
 tips in a shared world frame. Cameras named phone_<label> are phones a
 person placed; the label describes where, and their poses are unknown.
 Camera extrinsics and the table plane are not verified. Gripper opening 0
 is closed and 1 is open; contact is an estimate.
 
-Frames: relative to the base, world +X is forward, +Y left, and +Z up,
-not relative to the camera image. gripper_frame_link local +Z points toward
+Frames: arm-local +X is forward, +Y left, and +Z up. The configured base yaw
+rotates these directions into the station world frame. Camera image directions
+depend on camera pose. gripper_frame_link local +Z points toward
 the jaw tips; the jaws close along local X. Jaw yaw is a world-frame orientation,
 not the wrist_roll joint angle. For the same approach, yaw + 90 degrees gives a
 perpendicular closing line; yaw + 180 gives the same line but swaps the fingers.
