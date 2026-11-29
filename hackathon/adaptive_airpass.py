@@ -638,7 +638,9 @@ async def carry_received_bar(station: StationClient, receiver: CrateTransfer) ->
     raise RuntimeError("No reachable carry waypoint preserves the receiver grasp")
 
 
-async def place_received_bar(station: StationClient, receiver: CrateTransfer) -> None:
+async def preview_bar_drop(
+    station: StationClient, receiver: CrateTransfer, *, centering_weight: float = 4.0
+) -> ProjectedPose:
     tool = (await arm_state(station, "left")).tool
     if tool is None:
         raise RuntimeError("Left tool pose unavailable for placement")
@@ -686,15 +688,19 @@ async def place_received_bar(station: StationClient, receiver: CrateTransfer) ->
             receiver.inside_walls(corners)
             and corners[:, 2].min() > receiver.rim + 0.006
         ):
-            score = np.linalg.norm(rotation_at_drop - frame) + 4 * np.linalg.norm(
-                corners[:, :2].mean(axis=0)
-            )
+            score = np.linalg.norm(
+                rotation_at_drop - frame
+            ) + centering_weight * np.linalg.norm(corners[:, :2].mean(axis=0))
             placements.append((float(score), pose))
     if not placements:
         raise RuntimeError(
             "No projected drop has all bar corners above the crate opening"
         )
-    _, pose = min(placements, key=lambda option: option[0])
+    return min(placements, key=lambda option: option[0])[1]
+
+
+async def place_received_bar(station: StationClient, receiver: CrateTransfer) -> None:
+    pose = await preview_bar_drop(station, receiver)
     receiver.event("move_over_crate", target_m=pose.position)
     require_completion(
         await receiver.arm.move_to_joints(pose.joints, max_joint_speed=0.24),
