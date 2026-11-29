@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table console</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div>
+      <h1>Table console</h1>
+      <p>Two SO-101 arms · one table · BCI band</p>
+    </div>
+  </div>
+
+  <form class="agent-settings" id="agent-settings" aria-label="Agent model settings">
+    <label class="field"><span>Provider</span><select id="provider"></select></label>
+    <label class="field"><span>Model</span><select id="model"></select></label>
+    <fieldset class="field segmented" id="effort">
+      <legend>Thinking effort</legend>
+    </fieldset>
+    <label class="field"><span>Speed</span><select id="inference-mode"></select></label>
+    <label class="field key"><span>API key</span><input id="api-key" type="password" autocomplete="off" placeholder="kept in this browser"></label>
+  </form>
+
+  <div class="band-pill" id="band-pill" data-state="waiting">
+    <span class="dot"></span><span id="band-pill-text">Band: waiting</span>
+  </div>
+
+  <button class="stop-all" id="stop-all" type="button">
+    <span>Stop both</span><kbd>Space</kbd>
+  </button>
+</header>
+
+<main class="console">
+  <section class="panel scene" aria-labelledby="scene-title">
+    <header class="panel-head">
+      <div>
+        <p class="eyebrow">External camera</p>
+        <h2 id="scene-title">Logitech C922 · table overview</h2>
+      </div>
+      <div class="badges"><span class="chip" id="detector-status">detector —</span><span class="chip" id="scene-age">—</span></div>
+    </header>
+    <div class="frame frame-scene">
+      <img id="scene-img" alt="Overview of the table from the Logitech webcam">
+      <canvas id="scene-boxes" aria-hidden="true"></canvas>
+      <p class="frame-empty">No webcam frame yet</p>
+    </div>
+    <p class="footnote">Captured by this console with ffmpeg, because RUA 0.1.11's macOS capture crashes on the C922. The arms' agents see only their own wrist cameras for now.</p>
+  </section>
+
+  <section class="panel bci" aria-labelledby="bci-title">
+    <header class="panel-head">
+      <div>
+        <p class="eyebrow">BCI band</p>
+        <h2 id="bci-title">Signals</h2>
+      </div>
+      <code class="endpoint" id="band-endpoint">ws://…:8765/band</code>
+    </header>
+
+    <div class="heartbeat">
+      <div class="heartbeat-label"><span>Heartbeat</span><span id="heartbeat-age">never heard</span></div>
+      <div class="meter"><div class="meter-fill" id="heartbeat-fill"></div><div class="meter-limit"></div></div>
+      <p class="hint" id="heartbeat-hint">Both arms stop if the band goes silent for over 2 s after connecting.</p>
+    </div>
+
+    <div class="signal-now" id="signal-now" data-type="none">
+      <span class="signal-glyph" id="signal-glyph">·</span>
+      <div>
+        <p class="signal-type" id="signal-type">No signal yet</p>
+        <p class="signal-meta" id="signal-meta">tilt · gaze · double blink · clench</p>
+      </div>
+      <div class="confidence"><div class="confidence-fill" id="confidence-fill"></div></div>
+    </div>
+
+    <section class="decision" aria-labelledby="decision-title" data-status="idle">
+      <div class="decision-head">
+        <h3 id="decision-title">Decision</h3>
+        <span class="chip" id="decision-status">idle</span>
+      </div>
+      <form class="cue" id="decision-form">
+        <label class="field grow"><span>Ask the agent</span><input id="decision-instruction" value="Which object should the arm pick up next?" autocomplete="off"></label>
+        <button type="submit" class="btn primary" id="decision-ask">Ask</button>
+      </form>
+      <p class="decision-question" id="decision-question"></p>
+      <ol class="decision-options" id="decision-options"></ol>
+      <p class="decision-result" id="decision-result" aria-live="polite"></p>
+    </section>
+
+    <ol class="feed" id="band-feed" aria-live="polite"></ol>
+
+    <div class="bci-actions">
+      <form class="cue" id="cue-form">
+        <label class="field grow"><span>Cue choice</span><input id="cue-choice" value="block_1" autocomplete="off"></label>
+        <button type="submit" class="btn">Send cue</button>
+      </form>
+      <label class="toggle">
+        <input type="checkbox" id="keyboard-fallback">
+        <span>Keyboard fallback</span>
+      </label>
+      <p class="hint keys">Arrows tilt · <kbd>G</kbd> gaze · <kbd>B</kbd> double blink · <kbd>C</kbd> clench · <kbd>1</kbd>–<kbd>6</kbd> choose an option</p>
+    </div>
+  </section>
+
+  <div class="arms" id="arms"></div>
+</main>
+
+<template id="arm-template">
+  <section class="panel arm">
+    <header class="panel-head arm-head">
+      <div class="arm-title">
+        <span class="side-tag"></span>
+        <div>
+          <h2 class="arm-name"></h2>
+          <p class="arm-detail"></p>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="badge mode" data-mode="unknown">—</span>
+        <span class="badge lease">—</span>
+        <a class="viewer-link" target="_blank" rel="noopener">RUA viewer ↗</a>
+      </div>
+    </header>
+
+    <div class="arm-body">
+      <div class="frame frame-wrist">
+        <img alt="">
+        <p class="frame-empty">No wrist frame</p>
+        <span class="frame-label">Wrist camera</span>
+      </div>
+
+      <div class="telemetry">
+        <div class="gauge volts">
+          <div class="gauge-head"><span>Supply</span><strong class="volts-value">—</strong></div>
+          <div class="gauge-track"><div class="gauge-band"></div><div class="gauge-needle"></div></div>
+          <div class="gauge-scale"><span class="volts-min"></span><span class="volts-max"></span></div>
+        </div>
+        <dl class="stats">
+          <div><dt>Hottest servo</dt><dd class="temp">—</dd></div>
+          <div><dt>Gripper</dt><dd class="gripper-value">—</dd></div>
+          <div><dt>Agent</dt><dd class="agent-state">—</dd></div>
+        </dl>
+        <table class="joints">
+          <thead><tr><th>Joint</th><th>Angle</th><th>Jog</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="toolbar" role="toolbar" aria-label="Arm controls">
+        <button type="button" class="btn lease-btn" data-action="lease">Take control</button>
+        <button type="button" class="btn" data-command="enable">Enable</button>
+        <button type="button" class="btn" data-command="rehome">Rehome</button>
+        <button type="button" class="btn warn" data-command="stop">Stop</button>
+        <button type="button" class="btn danger" data-action="disable">Disable…</button>
+        <button type="button" class="btn subtle" data-command="clear_fault">Clear fault</button>
+        <button type="button" class="btn subtle" data-command="approve_recovery">Approve recovery</button>
+      </div>
+      <div class="manual-row">
+        <label class="field grow gripper-field">
+          <span>Gripper opening <output class="gripper-out">50%</output></span>
+          <input type="range" class="gripper" min="0" max="100" value="50">
+        </label>
+        <button type="button" class="btn" data-gripper="0">Close</button>
+        <button type="button" class="btn" data-gripper="set">Set</button>
+        <button type="button" class="btn" data-gripper="100">Open</button>
+        <label class="field step"><span>Jog step</span>
+          <select class="jog-step"><option value="2">2°</option><option value="5" selected>5°</option><option value="10">10°</option></select>
+        </label>
+      </div>
+      <p class="arm-note"></p>
+      <p class="result" role="status"></p>
+    </div>
+
+    <div class="agent">
+      <label class="field grow"><span>Task for this arm's agent</span>
+        <textarea rows="2" placeholder="e.g. Look for the wooden blocks and describe where they are. Keep the gripper still."></textarea>
+      </label>
+      <div class="agent-actions">
+        <button type="button" class="btn primary start">Start task</button>
+        <button type="button" class="btn warn stop-run">Stop task</button>
+      </div>
+    </div>
+
+    <div class="log-wrap">
+      <div class="log-head">
+        <span>Live log</span>
+        <div class="log-filters" role="group" aria-label="Log filter">
+          <button type="button" class="chip on" data-filter="all">All</button>
+          <button type="button" class="chip" data-filter="agent">Agent</button>
+          <button type="button" class="chip" data-filter="station">Station</button>
+        </div>
+      </div>
+      <ol class="log" aria-live="polite"></ol>
+    </div>
+  </section>
+</template>
+
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

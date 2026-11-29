@@ -1,6 +1,7 @@
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import cast
 from urllib.parse import urlsplit
 
 from crate_scene import PROFILE_NAME as CRATE_PROFILE
@@ -25,6 +26,13 @@ def sandbox_profile() -> str:
 
 @asynccontextmanager
 async def connect_sandbox() -> AsyncGenerator[StationClient]:
+    if os.environ.get("RUA_TABLE") == "real":
+        # WHY: hackathon/run_real.py runs the same candidate on the two real stations.
+        from real_table import connect_real_table
+
+        async with connect_real_table() as table:
+            yield cast(StationClient, table)
+        return
     server = os.environ.get("HEBBIAN_STATION_URL", "")
     url = urlsplit(server)
     if (
