@@ -290,6 +290,22 @@ For a paired starting-face trial, keep the seed and base shift fixed. Use
 dimensions. Use `--receiver-pad-offset 0.012` after the candidate path for the
 narrower pinch.
 
+### Compare direct and staged presentation
+
+The staged candidate raises the held bar before yawing and rolling it. It
+remeasures the grasp, previews the receiver's entry and donor's retreat, then
+executes each motion as a single-arm Rua sequence step. Both variants use the
+same narrow-face starts and crate position.
+
+```sh
+uv run --project examples/mujoco_sim --locked python hackathon/evaluate_airpass.py \
+  --presentation-seeds 4 7 --output runs/presentation-comparison
+```
+
+The evaluator runs four worlds, writes each result and event trace, and
+produces an index with shared playback controls and all three camera views.
+Use `--presentation-receiver-distance 0.034` to repeat the 34 mm receiver target.
+
 ### Preview the pickup on the real table
 
 Start both real Rua stations with their table-frame profiles. Use a scene

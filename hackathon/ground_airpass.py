@@ -117,13 +117,18 @@ async def plan_pick(
 
 
 async def plan_pick_lift(
-    donor: CrateTransfer, hover: ProjectedPose, base_xy: np.ndarray
+    donor: CrateTransfer,
+    hover: ProjectedPose,
+    base_xy: np.ndarray,
+    *,
+    min_height: float = 0.0,
 ) -> ProjectedPose:
     radial = np.array(hover.position[:2]) - base_xy
     radial /= np.linalg.norm(radial)
     points = [
         [*(np.array(hover.position[:2]) - shift * radial), height]
         for shift, height in product((0.0, 0.025, 0.055, 0.080), (0.145, 0.130, 0.115))
+        if height >= min_height
     ]
     natural = await preview_many(
         donor.observer, [Target(point, None) for point in points]
@@ -172,6 +177,8 @@ async def plan_presentation(
     receiver_offset: float,
     receiver_distance: float,
     allow_crosswise: bool,
+    *,
+    min_height: float = 0.0,
 ) -> list[Presentation]:
     center, axes = bar_pose(sample)
     frame = rotation(donor_pose.quaternion)
@@ -185,6 +192,7 @@ async def plan_presentation(
             (0.30, 0.34, 0.38, 0.41, 0.442),
             (0.145, 0.177, 0.208, 0.235),
         )
+        if z >= min_height
     ]
     natural = await preview_many(
         donor.observer, [Target(point, None) for point in points]

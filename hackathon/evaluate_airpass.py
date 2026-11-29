@@ -5,6 +5,7 @@ import secrets
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 
 from adaptive_airpass import CONFIGS
@@ -13,9 +14,16 @@ from rollout_view import write_view
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_variant(variant: str, seed: int, output: Path) -> dict:
-    result = output / f"{variant}.json"
-    with (output / f"{variant}.log").open("wb") as log:
+def run_trial(
+    label: str,
+    seed: int,
+    output: Path,
+    candidate: list[str],
+    *,
+    bar_on_edge: bool = False,
+) -> dict:
+    result = output / f"{label}.json"
+    with (output / f"{label}.log").open("wb") as log:
         process = subprocess.run(
             [
                 sys.executable,
@@ -27,6 +35,7 @@ def run_variant(variant: str, seed: int, output: Path) -> dict:
                 "--camera-right-inward-cm",
                 "7",
                 "--expose-crate-poses",
+                *(["--bar-on-edge"] if bar_on_edge else []),
                 "--record-rollout",
                 "--sim-slots",
                 "4",
@@ -36,8 +45,7 @@ def run_variant(variant: str, seed: int, output: Path) -> dict:
                 str(result),
                 "--",
                 sys.executable,
-                str(ROOT / "hackathon/adaptive_airpass.py"),
-                variant,
+                *candidate,
             ],
             cwd=ROOT,
             stdout=log,
@@ -54,7 +62,7 @@ def run_variant(variant: str, seed: int, output: Path) -> dict:
     record: dict = (
         json.loads(result.read_text()) if result.is_file() else {"seed": seed}
     )
-    record["label"] = variant
+    record["label"] = label
     record["launcher_status"] = process.returncode
     logs = record.get("logs")
     if isinstance(logs, str):
@@ -66,22 +74,81 @@ def run_variant(variant: str, seed: int, output: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Compare four airpass variants on the same randomized crate reset."
+        description="Compare four recorded Rua airpass trials."
     )
-    parser.add_argument("--seed", type=int, help="Reuse a recorded spawn seed")
+    reset_args = parser.add_mutually_exclusive_group()
+    reset_args.add_argument("--seed", type=int, help="Reuse a recorded spawn seed")
+    reset_args.add_argument(
+        "--presentation-seeds",
+        type=int,
+        nargs=2,
+        metavar=("FIRST", "SECOND"),
+        help="Compare direct and staged presentation on two narrow-face resets.",
+    )
+    parser.add_argument(
+        "--presentation-receiver-distance",
+        type=float,
+        default=0.030,
+        help="Receiver grip target in metres from bar center for presentation trials.",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    seed = args.seed if args.seed is not None else secrets.randbits(32)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    print(f"Seed {seed}", flush=True)
+    bar_on_edge = args.presentation_seeds is not None
+    if bar_on_edge:
+        seeds = args.presentation_seeds
+        seed_cases = [
+            (
+                seed,
+                f"seed-{seed}-repeat-{index}"
+                if seeds[0] == seeds[1]
+                else f"seed-{seed}",
+            )
+            for index, seed in enumerate(seeds, 1)
+        ]
+        cases = [
+            (
+                f"{label}-{mode}",
+                seed,
+                [
+                    str(ROOT / "hackathon/run_opposed_handoff.py"),
+                    "--receiver-pad-offset",
+                    "0.012",
+                    "--receiver-grip-distance",
+                    str(args.presentation_receiver_distance),
+                    "--presentation",
+                    mode,
+                ],
+            )
+            for (seed, label), mode in product(seed_cases, ("direct", "staged"))
+        ]
+        title = f"Rua presentation · Seeds {seeds[0]} and {seeds[1]}"
+        metadata = {
+            "seeds": seeds,
+            "receiver_grip_distance_m": args.presentation_receiver_distance,
+        }
+    else:
+        seed = args.seed if args.seed is not None else secrets.randbits(32)
+        print(f"Seed {seed}", flush=True)
+        cases = [
+            (variant, seed, [str(ROOT / "hackathon/adaptive_airpass.py"), variant])
+            for variant in CONFIGS
+        ]
+        title = f"Adaptive airpass · Seed {seed}"
+        metadata = {"seed": seed}
     with ThreadPoolExecutor(max_workers=4) as executor:
-        pending = [executor.submit(run_variant, name, seed, output) for name in CONFIGS]
+        pending = [
+            executor.submit(
+                run_trial, label, seed, output, candidate, bar_on_edge=bar_on_edge
+            )
+            for label, seed, candidate in cases
+        ]
         trials = [job.result() for job in pending]
     (output / "evaluation.json").write_text(
-        json.dumps({"seed": seed, "trials": trials}, indent=2) + "\n"
+        json.dumps({**metadata, "trials": trials}, indent=2) + "\n"
     )
-    print(write_view(output, f"Adaptive airpass · Seed {seed}", trials))
+    print(write_view(output, title, trials))
     return int(any("scene_outcome" not in trial for trial in trials))
 
 

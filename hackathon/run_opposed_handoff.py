@@ -14,6 +14,8 @@ from bar_handoff import BAR, arm_state, bar_pose
 from crate_scene.layout import load_layout_file
 from crate_scene.profile import DEFAULT_LAYOUT
 from ground_airpass import (
+    Pinch,
+    Presentation,
     clearance,
     meeting_for,
     pinch,
@@ -261,14 +263,24 @@ def verify_exchange(arm: CrateTransfer, face: int) -> dict[str, float]:
     sample = arm.sample()
     right, left = (pinch(sample, name, arm.corners, face) for name in ("right", "left"))
     height = clearance(arm, sample)
-    if right is None or left is None or abs(right.along - left.along) < 0.037:
+    spacing = abs(right.along - left.along) if right and left else None
+    arm.event(
+        "inspect_shared_grips",
+        donor=asdict(right) if right else None,
+        receiver=asdict(left) if left else None,
+        grip_spacing_m=spacing,
+        clearance_m=height,
+    )
+    if spacing is None:
+        raise RuntimeError("Both arms must pinch the same opposing faces")
+    if spacing < 0.037:
         raise RuntimeError(
-            "Both arms must pinch the same opposing faces with separate contact points"
+            f"Shared grip spacing of {spacing * 1000:.1f} mm is below the 37 mm minimum"
         )
     if height < 0.050:
         raise RuntimeError("The bar lacks clearance above the table")
     report = {
-        "grip_spacing_m": abs(right.along - left.along),
+        "grip_spacing_m": spacing,
         "shared_clearance_m": height,
     }
     arm.event("inspect_opposed_grasp", **report)
@@ -304,6 +316,24 @@ async def drop_received_bar(
     await settled_positions([receiver])
 
 
+async def preview_backout(
+    donor: CrateTransfer,
+    position: list[float],
+    quaternion: list[float],
+    outward: np.ndarray,
+) -> ProjectedPose | None:
+    orientation = QuaternionOrientation(quaternion=quaternion)
+    paths = [
+        Target(
+            (np.array(position) + distance * outward + [0.0, 0.0, lift]).tolist(),
+            orientation,
+        )
+        for lift, distance in product((0.0, -0.010, 0.010), (0.045, 0.032, 0.021))
+    ]
+    candidates = await preview_many(donor.observer, paths)
+    return next((pose for pose in candidates if pose is not None), None)
+
+
 async def carry_received(
     sequence: SequentialHandoff,
     donor: CrateTransfer,
@@ -319,18 +349,9 @@ async def carry_received(
     if current is None:
         raise RuntimeError("Donor tool pose is unavailable")
     outward = -rotation(donor_pose.quaternion)[:, 2]
-    orientation = QuaternionOrientation(quaternion=current.quaternion)
-    paths = [
-        Target(
-            (
-                np.array(current.position) + distance * outward + [0.0, 0.0, lift]
-            ).tolist(),
-            orientation,
-        )
-        for lift, distance in product((0.0, -0.010, 0.010), (0.045, 0.032, 0.021))
-    ]
-    candidates = await preview_many(donor.observer, paths)
-    withdraw = next((pose for pose in candidates if pose is not None), None)
+    withdraw = await preview_backout(
+        donor, current.position, current.quaternion, outward
+    )
     if withdraw is None:
         raise RuntimeError(
             "No reachable donor backout preserves the release orientation"
@@ -367,6 +388,80 @@ async def carry_received(
     raise RuntimeError("No reachable carry waypoint preserves the receiving grip")
 
 
+async def present_bar(
+    sequence: SequentialHandoff,
+    donor: CrateTransfer,
+    receiver: CrateTransfer,
+    pickup: ProjectedPose,
+    held: Pinch,
+    base_xy: np.ndarray,
+    grasp: EndGrasp,
+    pitch: float,
+    allow_crosswise: bool,
+    staged: bool,
+) -> Presentation:
+    if staged:
+        high = await plan_pick_lift(donor, pickup, base_xy, min_height=0.130)
+        await sequence.move(donor, "raise_before_yaw_and_roll", high, 0.18)
+        sample = donor.sample()
+        checked = pinch(sample, "right", donor.corners, held.face)
+        height = clearance(donor, sample)
+        if checked is None or height < 0.085:
+            raise RuntimeError("The raised bar did not retain its pinch and clearance")
+        pickup, held = high, checked
+        donor.event(
+            "presentation_lift_verified", clearance_m=height, contact=asdict(held)
+        )
+
+    sample = donor.sample()
+    state = (await arm_state(sequence.station, "right")).tool
+    if state is None:
+        raise RuntimeError("The right tool pose is unavailable")
+    # WHY: Use measured forward kinematics so the next projection accounts for slip at lift-off.
+    measured = pickup.model_copy(
+        update={"position": state.position, "quaternion": state.quaternion}
+    )
+    plans = await plan_presentation(
+        donor,
+        receiver,
+        measured,
+        sample,
+        held,
+        pitch,
+        grasp.pad_offset,
+        grasp.grip_distance,
+        allow_crosswise,
+        min_height=0.177 if staged else 0.0,
+    )
+    if not plans:
+        raise RuntimeError("No jointly reachable pitched presentation from this pickup")
+
+    for plan in plans[:12]:
+        if staged:
+            pose = plan.donor
+            backout = await preview_backout(
+                donor, pose.position, pose.quaternion, -rotation(pose.quaternion)[:, 2]
+            )
+            if backout is None:
+                continue
+            routes = await end_routes(receiver, plan.meeting, grasp, allow_crosswise)
+            if not routes:
+                continue
+            donor.event(
+                "presentation_route_preview",
+                donor_retreat_m=backout.position,
+                receiver_entry_m=routes[0].entry.position,
+            )
+        try:
+            await sequence.move(
+                donor, "present_bar_yaw_and_roll", plan.donor, 0.18 if staged else 0.22
+            )
+        except AdmissionRefused:
+            continue
+        return plan
+    raise RuntimeError("No accepted presentation path in the shortlist")
+
+
 async def try_transfer(
     sequence: SequentialHandoff,
     donor: CrateTransfer,
@@ -376,6 +471,7 @@ async def try_transfer(
     pitch: float,
     allow_crosswise: bool,
     pick_distance: float,
+    staged: bool,
 ) -> None:
     for arm in ("right", "left"):
         require_completion(await sequence.station.arm(arm).enable(), f"enable {arm}")
@@ -436,34 +532,18 @@ async def try_transfer(
         phase="presentation", pickup_clearance_m=height, pickup_offset_m=held.along
     )
     donor.event("table_pick_verified", clearance_m=height, contact=asdict(held))
-    state = (await arm_state(sequence.station, "right")).tool
-    if state is None:
-        raise RuntimeError("The right tool pose is unavailable")
-    # WHY: Use measured forward kinematics to account for slip at lift-off.
-    pick_tool = lift.model_copy(
-        update={"position": state.position, "quaternion": state.quaternion}
-    )
-    plans = await plan_presentation(
+    plan = await present_bar(
+        sequence,
         donor,
         receiver,
-        pick_tool,
-        sample,
+        lift,
         held,
+        np.array(base.position_meters[:2]),
+        receiver_grasp,
         pitch,
-        receiver_grasp.pad_offset,
-        receiver_grasp.grip_distance,
         allow_crosswise,
+        staged,
     )
-    if not plans:
-        raise RuntimeError("No jointly reachable pitched presentation from this pickup")
-    for plan in plans[:12]:
-        try:
-            await sequence.move(donor, "present_bar_yaw_and_roll", plan.donor, 0.22)
-        except AdmissionRefused:
-            continue
-        break
-    else:
-        raise RuntimeError("Rua refused all donor presentation paths")
     sample = donor.sample()
     donor_end = plan.donor_end
     meeting = meeting_for(*bar_pose(sample), donor_end, held.face)
@@ -533,6 +613,7 @@ async def main(
     allow_crosswise: bool,
     pick_distance: float,
     preview_only: bool = False,
+    staged: bool = False,
 ) -> int:
     logs = Path(os.environ["RUA_RUN_DIR"])
     state = Path(os.environ["RUA_SCENE_STATE"])
@@ -542,6 +623,7 @@ async def main(
         "phase": "startup",
         "preferred_pitch_deg": math.degrees(pitch),
         "pickup_target_offset_m": pick_distance,
+        "presentation": "staged" if staged else "direct",
         "allow_crosswise": allow_crosswise,
         "receiver_pad_offset_m": receiver_grasp.pad_offset,
         "receiver_grip_distance_m": receiver_grasp.grip_distance,
@@ -582,6 +664,7 @@ async def main(
                     pitch,
                     allow_crosswise,
                     pick_distance,
+                    staged,
                 )
     except (RuntimeError, TimeoutError, ValueError) as error:
         result["reason"] = str(error) or "Timed out"
@@ -599,6 +682,9 @@ if __name__ == "__main__":
     parser.add_argument("--receiver-pad-offset", type=float, default=0.018)
     parser.add_argument("--receiver-grip-distance", type=float, default=0.030)
     parser.add_argument("--end-on", action="store_true")
+    parser.add_argument(
+        "--presentation", choices=("direct", "staged"), default="direct"
+    )
     parser.add_argument(
         "--preview-pickup",
         action="store_true",
@@ -621,6 +707,7 @@ if __name__ == "__main__":
                 not args.end_on,
                 args.pickup_distance,
                 preview_only=args.preview_pickup,
+                staged=args.presentation == "staged",
             )
         )
     )
