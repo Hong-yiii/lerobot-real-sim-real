@@ -4,7 +4,7 @@ import json
 import os
 
 from PIL import Image
-from run_sim import ARMS, PROFILE
+from run_sim import ARMS
 
 from hebbian_rua import StationClient
 from hebbian_rua.client.contract.station_api import (
@@ -18,7 +18,13 @@ from hebbian_rua.client.contract.station_api import (
 )
 from hebbian_rua.client.station_types import CommandResult
 
-CAMERAS = ("sim_overview", "sim_left_wrist", "sim_right_wrist")
+# The station profile run_sim.py started, and the three cameras each scene serves.
+SCENE_CAMERAS = {
+    "so101-bimanual-mujoco": ("sim_overview", "sim_left_wrist", "sim_right_wrist"),
+    "so101-two-arm-crate-mujoco": ("sim_scene", "sim_left_wrist", "sim_right_wrist"),
+}
+PROFILE = os.environ.get("RUA_SCENE", "so101-bimanual-mujoco")
+CAMERAS = SCENE_CAMERAS[PROFILE]
 
 
 async def check_motion() -> dict[str, float]:

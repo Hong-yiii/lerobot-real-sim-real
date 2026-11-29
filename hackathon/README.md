@@ -24,6 +24,14 @@ one coordinated motion step. It checks both command outcomes, measured joint
 targets and JPEGs from the overview and two wrist cameras. It prints one JSON
 result and exits nonzero if a check fails. Linux uses headless EGL by default.
 
+## Crate scene
+
+`--scene crate` swaps the bare table for a copy of the real one: a crate, three
+blocks at a seeded random placement, and the external camera (`sim_scene`) next
+to the two wrist cameras. Positions come from tape measurements in
+[`crate_scene/layout.toml`](crate_scene/layout.toml). Add `--seed N` to repeat a
+block reset. See the [crate scene guide](crate_scene/README.md).
+
 ## Run a candidate
 
 From any initialized experiment checkout, pass a command after `--`. This

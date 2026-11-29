@@ -10,6 +10,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
@@ -18,8 +19,45 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "examples/mujoco_sim"
 STATION_BINARY = Path(sys.executable).with_name("rua")
 STATION_ADDRESS = re.compile(r"^HTTP on (http://127\.0\.0\.1:[1-9]\d*)$", re.MULTILINE)
-PROFILE = "so101-bimanual-mujoco"
 ARMS = ("left", "right")
+
+
+@dataclass(frozen=True)
+class Scene:
+    profile_name: str
+    profile: Path
+    simulator: list[str]
+
+
+def table_scene(work: Path, logs: Path, seed: int | None) -> Scene:
+    return Scene(
+        "so101-bimanual-mujoco",
+        FIXTURE / "profiles/bimanual.toml",
+        [str(FIXTURE / "run.py"), "--socket-directory", str(work)],
+    )
+
+
+def crate_scene(work: Path, logs: Path, seed: int | None) -> Scene:
+    # The profile is regenerated from hackathon/crate_scene/layout.toml for every run.
+    profile = logs / "two-arm-crate.toml"
+    subprocess.run(
+        [sys.executable, "-P", "-m", "crate_scene.profile", str(profile)],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": SCENE_PYTHONPATH},
+        check=True,
+    )
+    seed_arguments = [] if seed is None else ["--seed", str(seed)]
+    return Scene(
+        "so101-two-arm-crate-mujoco",
+        profile,
+        # -P keeps the checkout root off sys.path: its hebbian_rua source would
+        # shadow the installed package.
+        ["-P", "-m", "crate_scene.run", str(work), *seed_arguments],
+    )
+
+
+SCENE_PYTHONPATH = os.pathsep.join([str(FIXTURE), str(ROOT / "hackathon")])
+SCENES = {"table": table_scene, "crate": crate_scene}
 
 
 def wait_for[T](
@@ -57,7 +95,7 @@ def stop(process: subprocess.Popen[bytes]) -> None:
 
 
 def run_sim(
-    candidate: list[str], startup_timeout: float, work: Path, logs: Path
+    candidate: list[str], startup_timeout: float, work: Path, logs: Path, scene: Scene
 ) -> int:
     services: dict[str, subprocess.Popen[bytes]] = {}
     experiment = None
@@ -81,7 +119,7 @@ def run_sim(
                     "serve",
                     "--local-only-no-remote-cameras",
                     "--profile",
-                    str(FIXTURE / "profiles/bimanual.toml"),
+                    str(scene.profile),
                     "--work-directory",
                     str(work),
                     "--trace-directory",
@@ -109,18 +147,13 @@ def run_sim(
         server = wait_for(
             station_address, deadline, services, "station and plant sockets"
         )
-        sim_env = station_env.copy()
+        sim_env = {**station_env, "PYTHONPATH": SCENE_PYTHONPATH}
         if sys.platform == "linux":
             sim_env.setdefault("MUJOCO_GL", "egl")
             sim_env["PYOPENGL_PLATFORM"] = sim_env["MUJOCO_GL"]
         with (logs / "mujoco.log").open("wb") as log:
             services["MuJoCo"] = subprocess.Popen(
-                [
-                    sys.executable,
-                    str(FIXTURE / "run.py"),
-                    "--socket-directory",
-                    str(work),
-                ],
+                [sys.executable, *scene.simulator],
                 cwd=ROOT,
                 env=sim_env,
                 start_new_session=True,
@@ -137,7 +170,7 @@ def run_sim(
             except (URLError, TimeoutError):
                 return None
             measured = {arm["arm"] for arm in state["arms"] if arm["measured_joints"]}
-            if state.get("robot") == PROFILE and measured == set(ARMS):
+            if state.get("robot") == scene.profile_name and measured == set(ARMS):
                 return True
             return None
 
@@ -148,6 +181,7 @@ def run_sim(
             "HEBBIAN_STATION_URL": server,
             "HEBBIAN_MEDIA_SERVER": server,
             "RUA_RUN_DIR": str(logs),
+            "RUA_SCENE": scene.profile_name,
         }
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
@@ -174,6 +208,15 @@ def main() -> int:
         description="Run a candidate in a fresh, isolated bimanual MuJoCo station."
     )
     parser.add_argument("--startup-timeout", type=int, default=90, metavar="SECONDS")
+    parser.add_argument(
+        "--scene",
+        choices=sorted(SCENES),
+        default="table",
+        help="table: arms only (default). crate: the real table's crate, blocks and camera.",
+    )
+    parser.add_argument(
+        "--seed", type=int, help="Crate scene block placement (printed in mujoco.log)."
+    )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.startup_timeout < 1:
@@ -192,10 +235,11 @@ def main() -> int:
         logs = ROOT / "runs/mujoco" / work.name
         logs.mkdir(parents=True)
         try:
-            return run_sim(candidate, args.startup_timeout, work, logs)
+            scene = SCENES[args.scene](work, logs, args.seed)
+            return run_sim(candidate, args.startup_timeout, work, logs, scene)
         except KeyboardInterrupt:
             return 130
-        except (OSError, RuntimeError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
             print(f"{error}\nLogs {logs}", file=sys.stderr)
             return 1
 
