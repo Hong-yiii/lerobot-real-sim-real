@@ -1,4 +1,5 @@
 import io
+import json
 import secrets
 from pathlib import Path
 
@@ -94,9 +95,33 @@ def main(
             step_timeout_seconds=config.sim_plant.reply_timeout_seconds,
         )
     try:
-        serve_plants(
-            model, data, arms, socket_directory, after_step=cameras.serve_pending
-        )
+        state_file = socket_directory / "scene-state.json"
+        next_sample = 0.0
+        names = ["crate", *(block.name for block in blocks)]
+        bodies = {name: data.body(name) for name in names}
+
+        def after_step() -> None:
+            nonlocal next_sample
+            if data.time >= next_sample:
+                sample = {
+                    "seed": seed,
+                    "time_s": data.time,
+                    "bodies": {
+                        name: {
+                            "position_m": body.xpos.tolist(),
+                            "rotation": body.xmat.tolist(),
+                        }
+                        for name, body in bodies.items()
+                    },
+                }
+                # WHY: The candidate reads concurrently with the physics loop.
+                pending = state_file.with_suffix(".tmp")
+                pending.write_text(json.dumps(sample))
+                pending.replace(state_file)
+                next_sample = data.time + 0.05
+            cameras.serve_pending()
+
+        serve_plants(model, data, arms, socket_directory, after_step=after_step)
     finally:
         cameras.close()
         renderer.close()

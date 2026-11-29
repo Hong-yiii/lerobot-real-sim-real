@@ -216,6 +216,16 @@ def run_sim(
             "RUA_RUN_DIR": str(logs),
             "RUA_SCENE": scene.profile_name,
         }
+        candidate_env.pop("RUA_SCENE_STATE", None)
+        if scene.profile_name == CRATE_PROFILE:
+            state_file = work / "scene-state.json"
+            wait_for(
+                lambda: state_file if state_file.is_file() else None,
+                deadline,
+                services,
+                "crate object state",
+            )
+            candidate_env["RUA_SCENE_STATE"] = str(state_file)
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
         )
@@ -246,10 +256,16 @@ def main() -> int:
         "--seed", type=int, help="Block placement seed for the crate scene"
     )
     parser.add_argument("--intent", help="Give the Rua agent a natural-language intent")
-    parser.add_argument(
+    skills = parser.add_mutually_exclusive_group()
+    skills.add_argument(
         "--allow-readiness-motion",
         action="store_true",
         help="Allow the agent to request the fixed simulated readiness move",
+    )
+    skills.add_argument(
+        "--allow-pick-place",
+        action="store_true",
+        help="Allow the agent to request the simulated seed-7 crate pick and place",
     )
     parser.add_argument("candidate", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -257,6 +273,8 @@ def main() -> int:
         parser.error("--startup-timeout must be positive")
     if not STATION_BINARY.is_file():
         parser.error("Run hackathon/setup.sh and launch with the MuJoCo uv project")
+    if args.allow_pick_place and (args.scene, args.seed) != ("crate", 7):
+        parser.error("--allow-pick-place requires --scene crate --seed 7")
     candidate = args.candidate
     if candidate[:1] == ["--"]:
         candidate = candidate[1:]
@@ -270,9 +288,11 @@ def main() -> int:
         candidate = [sys.executable, str(ROOT / "hackathon/run_agent.py")]
         if args.allow_readiness_motion:
             candidate.append("--allow-readiness-motion")
+        if args.allow_pick_place:
+            candidate.append("--allow-pick-place")
         candidate.extend(["--", args.intent])
-    elif args.allow_readiness_motion:
-        parser.error("--allow-readiness-motion requires --intent")
+    elif args.allow_readiness_motion or args.allow_pick_place:
+        parser.error("--allow-readiness-motion and --allow-pick-place require --intent")
     elif not candidate:
         candidate = [sys.executable, str(ROOT / "hackathon/smoke.py")]
 
