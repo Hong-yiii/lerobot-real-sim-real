@@ -262,16 +262,15 @@ def run_sim(
             "RUA_SCENE": scene.profile_name,
         }
         candidate_env.pop("RUA_SCENE_STATE", None)
-        if scene.state_file is not None:
+        state_file = scene.state_file
+        if state_file is not None:
             wait_for(
-                lambda: (
-                    True if scene.state_file and scene.state_file.is_file() else None
-                ),
+                lambda: state_file if state_file.is_file() else None,
                 deadline,
                 services,
                 "crate object state",
             )
-            candidate_env["RUA_SCENE_STATE"] = str(scene.state_file)
+            candidate_env["RUA_SCENE_STATE"] = str(state_file)
         experiment = subprocess.Popen(
             candidate, env=candidate_env, start_new_session=True
         )

@@ -3,24 +3,21 @@ import asyncio
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from crate_scene.layout import load_layout_file
+from crate_scene.layout import load_layout_file, solve_layout
 from crate_scene.profile import DEFAULT_LAYOUT
 from rua_sandbox import CRATE_PROFILE, connect_sandbox, sandbox_profile
 
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceCompleted,
-    ActionSequenceJointsMovement,
-    ActionSequenceMove,
-    ActionSequenceRequest,
-    ActionSequenceStep,
+    ApproachDirection,
     GraspOrientation,
     PreviewRefused,
+    ProjectedPose,
 )
 from hebbian_rua.client.station_client import Lease, StationClient
 from hebbian_rua.client.station_types import CommandResult
@@ -32,16 +29,36 @@ type Block = Literal["cube_a", "cube_b", "bar"]
 @dataclass(frozen=True)
 class Transfer:
     arm: str
-    jaw_offset_m: float
+    jaw_quarter_turns: int | None
     grasp_height_m: float
+    clear_pose_m: tuple[float, float, float]
     drop_above_rim_m: tuple[float, float, float]
+    drop_yaw: float | None = None
+    withdraw_m: tuple[float, float, float] | None = None
 
 
 TRANSFERS: dict[Block, Transfer] = {
-    "cube_a": Transfer("right", 0.017, 0.017, (-0.112, -0.139, 0.060)),
-    "bar": Transfer("left", 0.017, 0.011, (-0.082, 0.035, 0.074)),
-    "cube_b": Transfer("left", 0.019, 0.017, (-0.107, 0.148, 0.060)),
+    "cube_b": Transfer(
+        "left",
+        None,
+        0.017,
+        (0.60, 0.277, 0.153),
+        (0.084, -0.022, 0.055),
+        withdraw_m=(0.592, 0.182, 0.15),
+    ),
+    "cube_a": Transfer("right", 3, 0.017, (0.617, 0.398, 0.148), (0.081, 0.038, 0.060)),
+    "bar": Transfer(
+        "right",
+        -1,
+        0.011,
+        (0.476, 0.34, 0.165),
+        (-0.014, 0.032, 0.054),
+        drop_yaw=math.pi / 2,
+    ),
 }
+STAGING_CLEARANCE = (0.60, 0.395, 0.135)
+STAGING_RELEASE = (0.579, 0.239, 0.072)
+DONOR = replace(TRANSFERS["cube_b"], arm="right", jaw_quarter_turns=0)
 
 
 def require_completion(result: CommandResult, step: str) -> None:
@@ -57,20 +74,20 @@ class CrateTransfer:
         station: StationClient,
         lease: Lease,
         block: Block,
+        *,
+        spec: Transfer | None = None,
     ) -> None:
         self.state_file = state_file
         self.events = events
         self.block = block
-        self.spec = TRANSFERS[block]
+        self.spec = spec or TRANSFERS[block]
         self.observer = station.arm(self.spec.arm)
         self.arm = lease.arm(self.spec.arm)
         fixture = load_layout_file(DEFAULT_LAYOUT)
-        self.inner = (
-            np.array([fixture.crate.width_cm, fixture.crate.length_cm]) / 200
-            - fixture.crate.wall_cm / 100
-        )
-        self.floor = fixture.crate.wall_cm / 100
-        self.rim = fixture.crate.height_cm / 100
+        crate = solve_layout(fixture).crate
+        self.inner = np.array(crate.half_extents) - crate.wall
+        self.floor = crate.wall
+        self.rim = crate.height
         dimensions = next(
             item.size_cm for item in fixture.blocks.items if item.name == block
         )
@@ -80,18 +97,19 @@ class CrateTransfer:
         body = self.sample()["bodies"][block]
         x, y, self.start_z = body["position_m"]
         rotation = np.array(body["rotation"]).reshape(3, 3)
-        # WHY: Pinch the bar across its narrow dimension. For cube_b, turn the
-        # wrist camera away from the crate wall during descent.
-        match block:
-            case "cube_a":
-                yaw = math.pi / 2
-            case "bar":
-                yaw = math.atan2(-rotation[1, 1], -rotation[0, 1])
-            case "cube_b":
-                yaw = math.atan2(-rotation[1, 0], -rotation[0, 0])
+        yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+        quarter_turns = self.spec.jaw_quarter_turns
+        if quarter_turns is None:
+            # WHY: After staging, use the cube face that keeps the fixed jaw toward the left base.
+            quarter_turns = round((-math.pi / 4 - yaw) / (math.pi / 2))
+        yaw += quarter_turns * math.pi / 2
         self.grasp = GraspOrientation(approach="down", jaw_yaw_radians=yaw)
-        offset = self.spec.jaw_offset_m
-        self.xy = [x + offset * math.cos(yaw), y + offset * math.sin(yaw)]
+        self.low = [
+            x + 0.017 * math.cos(yaw),
+            y + 0.017 * math.sin(yaw),
+            self.spec.grasp_height_m,
+        ]
+        self.high = [*self.low[:2], 0.076]
 
     def sample(self) -> dict:
         sample = json.loads(self.state_file.read_text())
@@ -120,14 +138,26 @@ class CrateTransfer:
 
     async def project(
         self, step: str, position: list[float], orientation: GraspOrientation | None
-    ) -> list[float]:
+    ) -> ProjectedPose:
         preview = await self.observer.preview_pose(position, orientation)
         if isinstance(preview, PreviewRefused):
             raise RuntimeError(f"{self.block} {step}: {preview.detail}")
         outcome = preview.outcome
-        if outcome.kind != "projected" or not outcome.within_tolerance:
-            raise RuntimeError(f"{self.block} {step}: Rua could not reach {position}")
-        return outcome.pose.joints
+        if outcome.kind == "projected":
+            pose = outcome.pose
+            if outcome.within_tolerance:
+                return pose
+            # WHY: At extended reach, roll changes the tool position by a few mm.
+            if (
+                orientation is not None
+                and pose.position_error_meters <= 0.003
+                and (
+                    pose.orientation_error_radians is not None
+                    and pose.orientation_error_radians <= 0.02
+                )
+            ):
+                return pose
+        raise RuntimeError(f"{self.block} {step}: Rua could not reach {position}")
 
     async def move(
         self,
@@ -138,9 +168,9 @@ class CrateTransfer:
         speed: float = 0.45,
     ) -> None:
         self.event(step, target_m=position)
-        joints = await self.project(step, position, orientation)
+        pose = await self.project(step, position, orientation)
         require_completion(
-            await self.arm.move_to_joints(joints, max_joint_speed=speed),
+            await self.arm.move_to_joints(pose.joints, max_joint_speed=speed),
             f"{self.block} {step}",
         )
         await asyncio.sleep(0.25)
@@ -149,6 +179,28 @@ class CrateTransfer:
         self.event(step)
         require_completion(await self.arm.set_gripper(opening), f"{self.block} {step}")
         await asyncio.sleep(0.25)
+
+    async def pick(self) -> float:
+        midpoint = [(a + b) / 2 for a, b in zip(self.high, self.low, strict=True)]
+        await self.move("approach", self.high, self.grasp, speed=0.32)
+        await self.grip("open_gripper", 1.0)
+        await self.move("half_descend", midpoint, self.grasp, speed=0.25)
+        await self.move("descend", self.low, self.grasp, speed=0.25)
+        await self.grip("close_gripper", 0.0)
+        await self.move("lift", self.high, self.grasp, speed=0.30)
+        return self.verify_lift()
+
+    async def stage(self) -> float:
+        lifted = await self.pick()
+        await self.move("raise_for_handoff", list(STAGING_CLEARANCE), speed=0.4)
+        await self.move("carry_to_handoff", list(STAGING_RELEASE), speed=0.38)
+        await self.grip("release_for_handoff", 1.0)
+        await self.move("clear_handoff", list(STAGING_CLEARANCE), speed=0.4)
+        x, y, z = self.sample()["bodies"][self.block]["position_m"]
+        if abs(z - 0.02) >= 0.005 or math.dist((x, y), STAGING_RELEASE[:2]) >= 0.04:
+            raise RuntimeError(f"{self.block} did not settle in the handoff area")
+        self.event("handoff_staged", receiver="left")
+        return lifted
 
     def verify_lift(self) -> float:
         lifted = self.sample()["bodies"][self.block]["position_m"][2] - self.start_z
@@ -186,82 +238,53 @@ class CrateTransfer:
             + np.array([x, y, self.rim + height])
             @ np.array(crate["rotation"]).reshape(3, 3).T
         )
-        above_pick = [*self.xy, float(target[2])]
-        speed = 0.7 if self.block == "cube_a" else 0.45
-        await self.move("raise_above_rim", above_pick, speed=speed)
-        await self.move("carry_over_crate", target.tolist(), speed=speed)
-        corners = self.block_in_crate_frame(self.sample())
+        clearance = list(self.spec.clear_pose_m)
+        await self.move("raise_above_rim", clearance, speed=0.4)
+        drop_grasp = None
+        if self.spec.drop_yaw is not None:
+            approach = (
+                await self.project("drop alignment", target.tolist(), None)
+            ).orientation.approach
+            drop_grasp = GraspOrientation(
+                approach=ApproachDirection(approach), jaw_yaw_radians=self.spec.drop_yaw
+            )
+        await self.move("carry_over_crate", target.tolist(), drop_grasp, speed=0.38)
+        sample = self.sample()
+        corners = self.block_in_crate_frame(sample)
+        if not self.inside_walls(corners) or corners[:, 2].min() <= self.rim:
+            # WHY: The held block can rotate a few degrees at the fingertips.
+            # Correct a small measured offset before opening over the rim.
+            lower, upper = corners.min(axis=0), corners.max(axis=0)
+            margin = self.inner - 0.004
+            room = np.array([margin - upper[:2], -margin - lower[:2]])
+            correction = np.append(
+                np.clip(np.zeros(2), room[1], room[0]),
+                max(0.0, self.rim + 0.012 - lower[2]),
+            )
+            if (room[1] > room[0]).any() or np.linalg.norm(correction) > 0.035:
+                raise RuntimeError(
+                    f"{self.block} outside release zone: {lower.round(3)}, {upper.round(3)} m"
+                )
+            crate_rotation = np.array(sample["bodies"]["crate"]["rotation"]).reshape(
+                3, 3
+            )
+            corrected = target + crate_rotation @ correction
+            await self.move("align_over_crate", corrected.tolist(), speed=0.25)
+            corners = self.block_in_crate_frame(self.sample())
         if not self.inside_walls(corners) or corners[:, 2].min() <= self.rim:
             raise RuntimeError(
-                f"{self.block} did not reach the release zone above the crate"
+                f"{self.block} outside release zone after alignment: "
+                f"{corners.min(axis=0).round(3)}, {corners.max(axis=0).round(3)} m"
             )
         self.event(
             "release_verified_clearance", min_corner_height_m=float(corners[:, 2].min())
         )
         await self.grip("release", 1.0)
-        await self.move("withdraw", above_pick, speed=speed)
+        await self.move(
+            "withdraw", list(self.spec.withdraw_m or self.spec.clear_pose_m), speed=0.4
+        )
         await settled_positions([self])
         self.event("place_verified", destination="crate")
-
-
-async def move_for_pick(
-    lease: Lease,
-    group: list[CrateTransfer],
-    step: str,
-    height: float | None,
-    speed: float,
-) -> None:
-    positions = [
-        [*transfer.xy, transfer.spec.grasp_height_m if height is None else height]
-        for transfer in group
-    ]
-    if len(group) == 1:
-        transfer = group[0]
-        await transfer.move(step, positions[0], transfer.grasp, speed=speed)
-        return
-
-    goals = {}
-    for transfer, position in zip(group, positions, strict=True):
-        joints = await transfer.project(step, position, transfer.grasp)
-        goals[transfer.spec.arm] = ActionSequenceMove(
-            goal=ActionSequenceJointsMovement(joints=joints), max_joint_speed=speed
-        )
-    for transfer, position in zip(group, positions, strict=True):
-        transfer.event(step, target_m=position, coordinated_arms=sorted(goals))
-    execution = await lease.start_sequence_execution(
-        ActionSequenceRequest(steps=[ActionSequenceStep(arms=goals)])
-    )
-    result = await execution.wait()
-    if not isinstance(result.phase, ActionSequenceCompleted):
-        raise RuntimeError(f"Coordinated {step} failed: {result.phase}")
-    (records,) = result.steps
-    if {record.arm for record in records} != set(goals):
-        raise RuntimeError(f"Coordinated {step} is missing arm records")
-    for entry in records:
-        require_completion(CommandResult(entry.record), f"{entry.arm} {step}")
-    await asyncio.sleep(0.25)
-
-
-async def pick_blocks(
-    lease: Lease, group: list[CrateTransfer], *, after_bar: bool
-) -> dict[Block, float]:
-    first = group[0]
-    if first.block == "cube_b" and after_bar:
-        # WHY: Cross above the rim when coming from the bar's side of the crate.
-        await first.move("cross_above_rim", [*first.xy, 0.21])
-    approach_speed = 0.35 if first.block == "cube_b" else 0.4
-    await move_for_pick(lease, group, "approach", 0.075, approach_speed)
-    for transfer in group:
-        await transfer.grip("open_gripper", 1.0)
-    if first.block == "cube_b":
-        # WHY: The intermediate descent keeps the fixed finger clear of the
-        # cube when the joint-space path bows toward it.
-        await first.move("half_descend", [*first.xy, 0.046], first.grasp, speed=0.25)
-    await move_for_pick(lease, group, "descend", None, 0.25)
-    for transfer in group:
-        await transfer.grip("close_gripper", 0.0)
-    await move_for_pick(lease, group, "lift", 0.075, approach_speed)
-    return {transfer.block: transfer.verify_lift() for transfer in group}
 
 
 async def settled_positions(group: list[CrateTransfer]) -> dict[Block, list[float]]:
@@ -300,36 +323,39 @@ async def execute_pick_place(requests: dict[Block, bool]) -> dict[str, object]:
     state_file = Path(os.environ["RUA_SCENE_STATE"])
     events = Path(os.environ["RUA_RUN_DIR"]) / "skill-events.jsonl"
     order = [block for block in TRANSFERS if block in requests]
-    groups = [[block] for block in order]
-    coordinated = requests.get("cube_a", False) and requests.get("bar", False)
-    if coordinated:
-        groups = [order[:2], *groups[2:]]
+    arms = {TRANSFERS[block].arm for block in order}
+    if "cube_b" in requests:
+        arms.add("right")
 
     placed = []
     outcomes: dict[Block, dict[str, object]] = {}
     async with (
-        asyncio.timeout(120),
+        asyncio.timeout(155),
         connect_sandbox() as station,
         station.holding_lease("crate pick and place") as lease,
     ):
-        for arm in sorted({TRANSFERS[block].arm for block in order}):
+        for arm in sorted(arms):
             require_completion(await station.arm(arm).enable(), f"enable {arm} arm")
-        for blocks in groups:
-            group = [
-                CrateTransfer(state_file, events, station, lease, block)
-                for block in blocks
-            ]
-            lifted = await pick_blocks(lease, group, after_bar="bar" in outcomes)
-            for transfer in group:
-                block = transfer.block
-                if requests[block]:
-                    await transfer.place()
-                    placed.append(transfer)
-                outcomes[block] = {
-                    "arm": transfer.spec.arm,
-                    "block": block,
-                    "lift_m": lifted[block],
-                }
+        for block in order:
+            handoff: dict[str, object] = {}
+            if block == "cube_b":
+                donor = CrateTransfer(
+                    state_file, events, station, lease, block, spec=DONOR
+                )
+                handoff = {"donor_arm": "right", "donor_lift_m": await donor.stage()}
+            transfer = CrateTransfer(state_file, events, station, lease, block)
+            lifted = await transfer.pick()
+            if handoff:
+                transfer.event("handoff_received", donor="right")
+            if requests[block]:
+                await transfer.place()
+                placed.append(transfer)
+            outcomes[block] = {
+                "arm": transfer.spec.arm,
+                "block": block,
+                "lift_m": lifted,
+                **handoff,
+            }
 
         positions = await settled_positions(placed) if placed else {}
         for block, position in positions.items():
@@ -340,7 +366,7 @@ async def execute_pick_place(requests: dict[Block, bool]) -> dict[str, object]:
         return {**result, **next(iter(outcomes.values()))}
     return {
         **result,
-        "coordinated_pick": coordinated,
+        "handed_off_blocks": ["cube_b"] if "cube_b" in outcomes else [],
         "settled_blocks": list(positions),
         "inter_arm_contact_steps": 0,
         "transfers": list(outcomes.values()),

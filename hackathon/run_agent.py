@@ -94,6 +94,7 @@ def serve(station_url: str, audit: Path) -> None:
                 report["seed_7_pick_arms"] = {
                     block: transfer.arm for block, transfer in TRANSFERS.items()
                 }
+                report["seed_7_handoff"] = {"cube_b": ["right", "left"]}
             frames = [(name, await station.camera_jpeg(name)) for name in cameras]
         report["camera_frames"] = [
             {"name": name, "captured_at_unix_ns": frame.captured_at_unix_ns}

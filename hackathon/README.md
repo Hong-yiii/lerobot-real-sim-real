@@ -70,9 +70,10 @@ station and camera ports. It waits for feedback from both arms before starting
 the candidate and stops the services when the candidate exits. The candidate
 inherits `HEBBIAN_STATION_URL` and `HEBBIAN_MEDIA_SERVER` for the station SDK and
 CLI, `RUA_SCENE` for the selected station profile, and `RUA_RUN_DIR` for
-outputs. In the crate scene, `RUA_SCENE_STATE` points to a live MuJoCo pose
-snapshot of the blocks and crate with the seed, simulation time and cumulative
-inter-arm contact count sampled on each control step.
+outputs. A crate candidate launched with `--expose-crate-poses` also receives
+`RUA_SCENE_STATE`, a live MuJoCo pose snapshot of the blocks and crate with
+the seed, simulation time and inter-arm contact count. The normal evaluator
+runs candidates without this snapshot.
 Station logs, simulator logs and controller
 traces are under the ignored `runs/mujoco/` directory in that checkout.
 Two sandbox runs can be active across linked Git worktrees. Further launches
@@ -142,21 +143,23 @@ uv run --project examples/mujoco_sim --locked --extra agent \
 
 `request_pick` and `request_place` queue a pair for each block. The host runs
 the queued moves under a single Rua lease after the agent turn. On seed 7 the
-right arm takes `cube_a` and the left arm takes `bar` and `cube_b`. Rua
-coordinates the approach, descent and lift for the first two grasps. The arms
-enter the crate one at a time, with separate release zones for all three blocks.
+right arm stages `cube_b` on the table in the arms' shared reach. The left arm
+picks it up after the right arm clears the handoff area and puts it in the
+crate. The right arm places `cube_a` and `bar`. The arms enter the crate one
+at a time, with separate release zones for all three blocks.
 
-The executor uses MuJoCo object poses to target each grasp and verify the lift
-and rim clearance. After the final placement it checks that all requested
-placements are settled together on the crate floor with every block fully inside.
-It rejects runs with measured inter-arm contact. The run saves the measured
-result and a `skill-events.jsonl` trace.
+Enabling pick and place gives the host executor MuJoCo object poses to target each
+grasp and verify the lift and rim clearance. The agent receives the camera images
+and station observations. After the final placement, the host checks that all
+requested placements are settled together on the crate floor with every block
+fully inside. It rejects runs with measured inter-arm contact. The run saves
+`skill-events.jsonl` and the crate simulator writes its own `scene_outcome.json`.
 
 Run the same skills without the agent to replay the scripted baseline.
 
 ```sh
 uv run --project examples/mujoco_sim --locked python hackathon/run_sim.py \
-  --scene crate --seed 7 -- python hackathon/pick_place.py --all
+  --scene crate --seed 7 --expose-crate-poses -- python hackathon/pick_place.py --all
 ```
 
 Omit `--all` for the single-block `cube_a` baseline.
